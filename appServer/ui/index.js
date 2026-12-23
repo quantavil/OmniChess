@@ -59,28 +59,36 @@ addEngineBtn.onclick = async () => {
 };
 
 function refreshEngineCards(aliveEngineProcesses) {
-    console.log(aliveEngineProcesses);
-    const aliveIds = aliveEngineProcesses.map(ep => ep.identifierObj.engineId);
+    const aliveIds = aliveEngineProcesses.map(ep => String(ep.identifierObj.engineId));
 
+    // This only ever removed the class, and nothing anywhere added it, so the running
+    // indicator styled in main.css could never light up. Now that startEngineProcess
+    // refreshes after registering, toggling it gives the user actual feedback.
     [...document.querySelectorAll('.card')]
-        .filter(x => !aliveIds.includes(Number(x.dataset.engineId || 0)))
-        .forEach(x => x.classList.remove('active'));
+        .forEach(x => x.classList.toggle('active', aliveIds.includes(x.dataset.engineId)));
 }
 
-async function renderEngineGrid(savedEngines) {
+async function renderEngineGrid(engines) {
+    // This parameter used to be called savedEngines and shadowed the module-level list,
+    // so the IPC refresh never reached it and console.js kept reading a stale (often
+    // empty) array, showing every engine as "Unknown" until restart.
+    savedEngines = engines;
+
     const existingCards = Array.from(engineUiGrid.children);
-    const engineIds = savedEngines.map(e => String(e.engineId));
+    // Cards are keyed by path, the same binary added from two places shares an engineId
+    const enginePaths = savedEngines.map(e => e.path);
 
     existingCards.forEach(card => {
-        if(!engineIds.includes(card.dataset.engineId)) card.remove();
+        if(!enginePaths.includes(card.dataset.enginePath)) card.remove();
     });
 
-    savedEngines.forEach((engine, index) => {
-        if(engineUiGrid.querySelector(`[data-engine-id="${engine.engineId}"]`)) return;
+    savedEngines.forEach(engine => {
+        if(Array.from(engineUiGrid.children).some(c => c.dataset.enginePath === engine.path)) return;
 
         const card = document.createElement('div');
         card.className = 'card engine-card omnichess-fancy-button';
         card.dataset.engineId = engine.engineId;
+        card.dataset.enginePath = engine.path;
 
         const top = document.createElement('div');
         top.className = 'top';
@@ -94,7 +102,7 @@ async function renderEngineGrid(savedEngines) {
         removeBtn.onclick = async (e) => {
             e.stopPropagation();
 
-            const result = await window.engineAPI.removeEngine(index);
+            const result = await window.engineAPI.removeEngine(engine.path);
 
             if(typeof result === 'string') toast.error(result, 5000);
         };

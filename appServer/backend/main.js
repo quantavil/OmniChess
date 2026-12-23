@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { fileURLToPath } from 'url';
 import Store from 'electron-store';
 import path from 'path';
@@ -14,6 +14,29 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const store = new Store();
+
+const appPagePath = path.join(__dirname, '..', 'ui', 'index.html');
+
+function isAppPage(url) {
+	try {
+		return path.resolve(fileURLToPath(url)) === path.resolve(appPagePath);
+	} catch {
+		return false;
+	}
+}
+
+// IPC can add and launch executables, so only the app's own page may call it
+function handleTrustedIpc(channel, handler) {
+	ipcMain.handle(channel, (event, ...args) => {
+		if(!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
+			|| !event.senderFrame || event.senderFrame !== event.sender.mainFrame
+			|| !isAppPage(event.senderFrame.url)) {
+			throw new Error(`Rejected IPC request from an untrusted sender: ${channel}`);
+		}
+
+		return handler(event, ...args);
+	});
+}
 
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-raf-throttling');
@@ -35,7 +58,7 @@ function createWindow() {
 		title: 'Advanced Chess Assistance Server (Beta)',
 		width: 735,
 		height: 800,
-		icon: path.join(__dirname, 'app', 'favicon.ico'),
+		icon: path.join(__dirname, '..', 'ui', 'favicon.ico'),
 		webPreferences: {
 			preload: path.join(__dirname, 'preload.js'),
 			contextIsolation: true,
@@ -44,37 +67,77 @@ function createWindow() {
 		}
 	});
 
-	win.loadFile('./ui/index.html');
+	win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+	win.webContents.on('will-navigate', (event, targetUrl) => {
+		if(!isAppPage(targetUrl)) event.preventDefault();
+	});
+
+	win.loadFile(appPagePath);
 
 	return win;
 }
 
-app.whenReady().then(() => {
+function createAndTrackWindow({ startServer = false } = {}) {
 	mainWindow = createWindow();
 	mainWindow.setMenu(null);
 
-	ipcMain.handle('killAllEngines',
+	mainWindow.webContents.once('did-finish-load', () => {
+		if(startServer) startLocalWSS();
+
+		renderEngineGrid();
+	});
+
+	return mainWindow;
+}
+
+// Two copies fighting over port 2800 just means the second one has no working server
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if(!hasSingleInstanceLock) app.quit();
+
+app.on('second-instance', () => {
+	if(!mainWindow || mainWindow.isDestroyed()) return;
+
+	if(mainWindow.isMinimized()) mainWindow.restore();
+
+	mainWindow.focus();
+});
+
+app.whenReady().then(() => {
+	if(!hasSingleInstanceLock) return;
+
+	createAndTrackWindow({ 'startServer': true });
+
+	handleTrustedIpc('killAllEngines',
 		async (event) => killAllEngines());
 
-    ipcMain.handle('clearCache',
+	handleTrustedIpc('clearCache',
 		async (event) => clearCache());
 
-	ipcMain.handle('getSavedEngines',
+	handleTrustedIpc('getSavedEngines',
 		async (event) => getSavedEngines());
 
-	ipcMain.handle('sendEnginesList',
+	handleTrustedIpc('sendEnginesList',
 		async (event) => sendEnginesList());
 
-	ipcMain.handle('sendManualUciToEngine',
+	handleTrustedIpc('sendManualUciToEngine',
 		async (event, cmd, identifierObj) => sendManualUciToEngine(cmd, identifierObj));
 
-	ipcMain.handle('addEngine',
+	handleTrustedIpc('addEngine',
 		async (event, fileInfo, title) => addEngine(fileInfo, title));
 
-	ipcMain.handle('removeEngine',
-		async (event, index) => removeEngine(index));
+	handleTrustedIpc('removeEngine',
+		async (event, enginePath) => removeEngine(enginePath));
 	
-	ipcMain.handle('pickFile', async () => {
+	handleTrustedIpc('openExternal', async (event, rawUrl) => {
+		const url = typeof rawUrl === 'string' && URL.canParse(rawUrl) ? new URL(rawUrl) : null;
+
+		if(url?.protocol !== 'https:' || url.username || url.password)
+			throw new Error('Only HTTPS external links are allowed.');
+
+		await shell.openExternal(url.href);
+	});
+
+	handleTrustedIpc('pickFile', async () => {
 		const result = await dialog.showOpenDialog(mainWindow, {
 			properties: ['openFile'],
 			filters: [{
@@ -86,11 +149,6 @@ app.whenReady().then(() => {
 		if(!result.canceled) return result.filePaths[0];
 
 		return null;
-	});
-
-	mainWindow.webContents.once('did-finish-load', () => {
-		startLocalWSS();
-		renderEngineGrid();
 	});
 
     console.log('Ready!');
@@ -106,5 +164,5 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-	if(BrowserWindow.getAllWindows().length === 0) createWindow();
+	if(BrowserWindow.getAllWindows().length === 0) createAndTrackWindow();
 });

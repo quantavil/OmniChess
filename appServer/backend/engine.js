@@ -17,16 +17,23 @@ export let savedEngines = store.get(chessEnginesStorageKey, []);
 let aliveEngineProcesses = [];
 let savedEngineOptions = localStoredEngineOptions || {};
 
+function sendToRenderer(channel, payload) {
+    // mainWindow may be gone during shutdown; sending to a destroyed window throws.
+    if(!mainWindow || mainWindow.isDestroyed()) return;
+
+    mainWindow.webContents.send(channel, payload);
+}
+
 export function renderEngineGrid() {
-    mainWindow.webContents.send('renderEngineGrid', { savedEngines });
+    sendToRenderer('renderEngineGrid', { savedEngines });
 }
 
 export function addConsoleView(identifierObj) {
-    mainWindow.webContents.send('addConsoleView', { identifierObj });
+    sendToRenderer('addConsoleView', { identifierObj });
 }
 
 export function removeConsoleView(identifierObj) {
-    mainWindow.webContents.send('removeConsoleView', { identifierObj });
+    sendToRenderer('removeConsoleView', { identifierObj });
 }
 
 export function refreshEngineCards(aliveEngineProcesses) {
@@ -36,11 +43,11 @@ export function refreshEngineCards(aliveEngineProcesses) {
         return safeData;
     });
 
-    mainWindow.webContents.send('refreshEngineCards', { aliveEngineProcesses: safeObjects });
+    sendToRenderer('refreshEngineCards', { aliveEngineProcesses: safeObjects });
 }
 
 export function log(text, type, identifierObj) {
-    mainWindow.webContents.send('log', { text, type, identifierObj });
+    sendToRenderer('log', { text, type, identifierObj });
 }
 
 function addAliveEngineObj(engineObj) {
@@ -66,11 +73,13 @@ function removeAliveEngineObj(identifierObj) {
     aliveEngineProcesses = aliveEngineProcesses.filter(ep => ep !== engine);
 }
 
-export function updateAliveEngineObjFen(fen, identifierObj) {
+export function updateAliveEngineObjFen(fen, identifierObj, moves = []) {
     const engineObj = findAliveEngineObj(identifierObj);
 
-    if(engineObj)
+    if(engineObj) {
         engineObj.currentFen = fen;
+        engineObj.currentMoves = moves;
+    }
 }
 
 function killSpecificEngine(identifierObj, code) {
@@ -79,14 +88,13 @@ function killSpecificEngine(identifierObj, code) {
     if(engineObjToKill) {
         engineObjToKill.engineProcess.kill();
 
-        if(!mainWindow || mainWindow.isDestroyed()) return;
-
+        // toast() and sendToRenderer() already no-op once the window is gone. The early
+        // return that used to sit here also skipped the cleanup below, so quitting on
+        // Windows/Linux left aliveEngineProcesses fully populated.
         toast('message', `Killed specific engine! (${code || 'Manually/Externally'})`, 4000);
 
         removeAliveEngineObj(identifierObj);
         refreshEngineCards(aliveEngineProcesses);
-        
-        removeConsoleView(identifierObj);
     }
 }
 
@@ -152,15 +160,12 @@ export function saveEngineOptions(command, identifierObj) {
     let name = nameTokens.join(' ').trim();
     let value;
 
-    if(valueTokens.length === 0) {
-        value = true;
-    } else {
-        value = valueTokens.join(' ').trim();
+    // No 'value' means a button (e.g. Clear Hash). It's an action, not a setting,
+    // and replaying it used to send 'value true'.
+    if(valueIndex === -1) return false;
 
-        if(value === 'true') value = true;
-        else if(value === 'false') value = false;
-        else if(!isNaN(value)) value = Number(value);
-    }
+    // Kept as wire text: converting to Number mangled strings such as '007' or '1.10'
+    value = valueTokens.join(' ').trim();
 
     if(typeof value === 'string') {
         value = value.replace('<empty>', '');
@@ -205,7 +210,16 @@ export function sendToProcess(cmd, identifierObj, type = 'user') {
     const { engineProcess } = engineObj;
 
     if(engineProcess.stdin.writable) {
-        engineProcess.stdin.write(cmd + '\n', 'utf8');
+        // writable stays true for a moment after the child dies, and an unhandled
+        // stream error (EPIPE) would take the whole app down with every other engine
+        try {
+            engineProcess.stdin.write(cmd + '\n', 'utf8', err => {
+                if(err) console.error(`[engine] failed writing to engine stdin: ${err.message}`);
+            });
+        } catch (err) {
+            console.error(`[engine] failed writing to engine stdin: ${err.message}`);
+            return;
+        }
 
         log(cmd, type, identifierObj);
     }
@@ -232,7 +246,12 @@ async function startEngineProcess(enginePath, identifierObj) {
         if(existingEngine) killSpecificEngine(identifierObj, 'Relaunch');
 
         if(process.platform !== 'win32') {
-            try { fs.chmodSync(enginePath, 0o755); } catch (e) {}
+            // Only add the owner's execute bit, 0755 widened access to the user's file
+            try {
+                fs.accessSync(enginePath, fs.constants.X_OK);
+            } catch (e) {
+                try { fs.chmodSync(enginePath, fs.statSync(enginePath).mode | 0o100); } catch (e) {}
+            }
         }
 
         return await new Promise((resolve, reject) => {
@@ -245,19 +264,38 @@ async function startEngineProcess(enginePath, identifierObj) {
                     cwd: path.dirname(enginePath)
                 });
 
+                let settled = false;
+
+                // spawn() sets pid synchronously on success and 'error' fires within a tick
+                // on failure, so the old !engineProcess.pid check could never be true. Track
+                // whether startup actually finished instead.
                 const launchTimeout = setTimeout(() => {
-                    if(!engineProcess.pid) {
-                        engineProcess.kill();
-                        reject(new Error("Timeout while attempting to start engine"));
-                    }
+                    if(settled) return;
+                    settled = true;
+
+                    engineProcess.kill();
+                    reject(new Error("Timeout while attempting to start engine"));
                 }, 5000);
 
                 engineProcess.on('spawn', () => {
-                    clearTimeout(launchTimeout);
-
                     addConsoleView(identifierObj);
 
                     setTimeout(() => {
+                        if(settled) return;
+
+                        // The engine can die inside this delay (missing DLL, missing weights).
+                        // Registering it then would hand applySavedEngineOptions a dead stdin.
+                        if(engineProcess.exitCode !== null || engineProcess.signalCode !== null) {
+                            settled = true;
+                            clearTimeout(launchTimeout);
+                            removeConsoleView(identifierObj);
+
+                            return reject(new Error('Engine exited during startup'));
+                        }
+
+                        settled = true;
+                        clearTimeout(launchTimeout);
+
                         // Do not change the variable names because other code assumes those keys
                         addAliveEngineObj({
                             engineProcess,
@@ -268,14 +306,20 @@ async function startEngineProcess(enginePath, identifierObj) {
                         toast('message', `Launched: ${path.basename(enginePath)}`, 1500);
 
                         applySavedEngineOptions(identifierObj);
+                        refreshEngineCards(aliveEngineProcesses);
                         resolve(engineProcess);
                     }, 100);
                 });
 
                 let stdoutBuffer = '';
+                // Decode across chunk boundaries, else split multi-byte characters corrupt
+                engineProcess.stdout.setEncoding('utf8');
 
                 engineProcess.stdout.on('data', (data) => {
-                    stdoutBuffer += data.toString();
+                    // Output still buffered from a killed engine must not reach its replacement
+                    if(engineProcess.killed) return;
+
+                    stdoutBuffer += data;
 
                     const lines = stdoutBuffer.split(/\r?\n/);
                     stdoutBuffer = lines.pop(); // keep the trailing incomplete line for the next chunk
@@ -288,7 +332,15 @@ async function startEngineProcess(enginePath, identifierObj) {
 
                 engineProcess.stderr.on('data', (data) => log(`${data}`, 'info', identifierObj));
 
+                // Streams throw on an unhandled 'error', which kills the main process
+                for(const stream of [engineProcess.stdin, engineProcess.stdout, engineProcess.stderr]) {
+                    stream?.on('error', err => console.error(`[engine] stream error: ${err?.message}`));
+                }
+
                 engineProcess.on('error', (err) => {
+                    if(settled) return;
+                    settled = true;
+
                     clearTimeout(launchTimeout);
                     toast('error', `Engine error: ${err.message}`, 10000);
                     reject(err);
@@ -296,11 +348,19 @@ async function startEngineProcess(enginePath, identifierObj) {
 
                 engineProcess.on('close', (code) => {
                     const engineObj = findAliveEngineObj(identifierObj);
+
+                    // A relaunch registers the replacement under the same identifier, and a
+                    // wrapper script can hold its pipe open long enough for this to fire late.
+                    // Without this the dead process tears down the live one's bookkeeping, and
+                    // killAllEngines() then leaves it running after the app quits.
+                    if(engineObj && engineObj.engineProcess !== engineProcess) return;
+
                     const fen = engineObj?.currentFen;
 
                     sendEngineDeathCertificateToClient('Engine process closed', fen, engineId, profileName, instanceId);
 
                     removeAliveEngineObj(identifierObj);
+                    refreshEngineCards(aliveEngineProcesses);
 
                     toast('warning', `Engine ID ${engineId} closed. ${code ? '('+code+')' : ''}`, 3000);
                 });
@@ -319,6 +379,7 @@ async function startEngineProcess(enginePath, identifierObj) {
 export async function addEngine(fileInfo, title = fileInfo?.name) {
     if(!fileInfo?.path) return 'Missing file path';
     if(!fs.existsSync(fileInfo.path)) return `Engine file not found: ${fileInfo.path}`;
+    if(!fs.statSync(fileInfo.path).isFile()) return 'Select the UCI executable file, not a folder or application bundle.';
 
     const isDuplicate = savedEngines.some(engine => engine.path === fileInfo.path);
     if(isDuplicate) return `Engine already exists: ${fileInfo.name}`;
@@ -339,9 +400,13 @@ export async function addEngine(fileInfo, title = fileInfo?.name) {
     return true;
 }
 
-export function removeEngine(index) {
-    if(!Number.isInteger(index) || index < 0 || index >= savedEngines.length)
-        return `Invalid engine index: ${index}`;
+export function removeEngine(enginePath) {
+    // path is the unique key enforced by addEngine; engineId (sha256 of the file)
+    // can collide when the same binary is added from two different paths.
+    const index = savedEngines.findIndex(engine => engine.path === enginePath);
+
+    if(index === -1)
+        return `Invalid engine path: ${enginePath}`;
 
     const savedEngineObj = savedEngines[index];
 

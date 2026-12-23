@@ -2,11 +2,17 @@ import { toast } from './util.js';
 import { mainWindow } from './main.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import http from 'http';
+import CommandQueue from './commandQueue.js';
 
 import { findAliveEngineObj, updateAliveEngineObjFen, killAllBy,
     saveEngineOptions, sendToProcess, startEngine, savedEngines } from './engine.js';
 
 const PORT = 2800;
+// The GUI sends 'position fen <fen> moves <m1> ...', which grows with the game
+const MAX_COMMAND_LENGTH = 8192;
+// Room for that command plus the JSON envelope and launch parameters
+const MAX_PAYLOAD_LENGTH = 16384;
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const ALLOWED_ORIGIN = [
     'http://localhost',
     'https://quantavil.github.io'
@@ -15,6 +21,7 @@ const ALLOWED_ORIGIN = [
 const clients = new Set();
 let wssRef = null;
 let warnedAboutMultipleClients = false;
+const commandQueue = new CommandQueue();
 
 function broadcastToClients(payloadObj) {
     const data = JSON.stringify(payloadObj);
@@ -36,7 +43,10 @@ function broadcastToClients(payloadObj) {
 }
 
 function getIdentifierKey(identifierObj) {
-    return identifierObj.engineId + identifierObj.profileName + identifierObj.instanceId;
+    // Straight concatenation collides: {profileName:'a', instanceId:'b1'} and
+    // {profileName:'ab', instanceId:'1'} produced the same key, which made two
+    // instances share an engine start lock and a console view.
+    return JSON.stringify([identifierObj.engineId, identifierObj.profileName, identifierObj.instanceId]);
 }
 
 async function handleClientUciCommand(cmdObj) {
@@ -46,11 +56,13 @@ async function handleClientUciCommand(cmdObj) {
         throw new Error('Invalid engine ID! Must be a string.');
     if(typeof instanceId !== 'string')
         throw new Error('Instance ID must be a string');
+    if(typeof profileName !== 'string' || !profileName)
+        throw new Error('Profile name must be a nonempty string');
     if(typeof command !== 'string')
         throw new Error('Command must be a string');
     if(/[\n\r&;|]/.test(command))
         throw new Error('Command contains forbidden control characters');
-    if(command.length > 512)
+    if(command.length > MAX_COMMAND_LENGTH)
         throw new Error('Command too long');
 
     // savedEngineObj = e.g. { "title": "custom", "name": "lc0.exe", "path": "...", "engineId": "<sha256 hex>" }
@@ -72,13 +84,10 @@ async function handleClientUciCommand(cmdObj) {
 
     saveEngineOptions(command, identifierObj);
 
-    // Update engineObj currentFen
-    if(command.startsWith('position fen')) {
-        const fen = command.slice(13);
-        updateAliveEngineObjFen(fen, identifierObj);
-    }
-
     if(!engineProcess?.stdin?.writable) {
+        // A stop for an engine which isn't running must not launch a new process
+        if(command.trim() === 'stop') return;
+
         const process = await startEngine(savedEngineObj.path, identifierObj); // includes logic to avoid spamming
 
         if(!process) {
@@ -87,12 +96,26 @@ async function handleClientUciCommand(cmdObj) {
         }
     }
 
+    // Only after startup, a not yet registered engine has nowhere to store this
+    trackPosition(command, identifierObj);
+
     sendToProcess(command, identifierObj);
+}
+
+// currentFen stays a valid FEN: the base position. Moves played from it are kept apart,
+// applying them would need move generation the server doesn't have.
+function trackPosition(command, identifierObj) {
+    const match = /^position\s+(?:startpos|fen\s+(.+?))(?:\s+moves(?:\s+(.*))?)?\s*$/.exec(command);
+    if(!match) return;
+
+    const moves = match[2]?.trim().split(/\s+/).filter(Boolean) ?? [];
+
+    updateAliveEngineObjFen(match[1] ?? START_FEN, identifierObj, moves);
 }
 
 // Expects e.g. { "type": "uci", "msg": { "engineId": 12345, "profileName": "default", "command": "position startpos" } }
 function onCommandReceived(remoteCommand) {
-    if(typeof remoteCommand !== 'string' || remoteCommand.length > 4096) {
+    if(typeof remoteCommand !== 'string' || remoteCommand.length > MAX_PAYLOAD_LENGTH) {
         toast('error', 'Rejected oversized or non-string payload', 10000);
         return;
     }
@@ -105,7 +128,10 @@ function onCommandReceived(remoteCommand) {
 
         switch (type) {
             case 'uci':
-                handleClientUciCommand(msg);
+                // Async, so its throws land as rejections that this try/catch can't see.
+                // Every input validation in handleClientUciCommand went unreported before.
+                commandQueue.run(getIdentifierKey(msg), () => handleClientUciCommand(msg))
+                    .catch(e => reportCommandFailure(remoteCommand, e));
                 break;
 
             case 'getEngines':
@@ -114,7 +140,9 @@ function onCommandReceived(remoteCommand) {
 
             case 'closeEnginesByIdentifier': {
                 const { identifier, type: field } = msg;
-                killAllBy(field, identifier, `All engines with ${field} "${identifier}" were closed by client`);
+                // Waits for queued launches, so an engine still starting is closed too
+                commandQueue.barrier(() => killAllBy(field, identifier, `All engines with ${field} "${identifier}" were closed by client`))
+                    .catch(e => reportCommandFailure(remoteCommand, e));
                 break;
             }
 
@@ -123,20 +151,50 @@ function onCommandReceived(remoteCommand) {
         }
 
     } catch (e) {
-        toast('error', `Failed to process remote command;\n\n${remoteCommand?.slice(0, 500)}\n\nReason: ${e?.message}`, 20000);
+        reportCommandFailure(remoteCommand, e);
     }
 }
 
+function reportCommandFailure(remoteCommand, e) {
+    toast('error', `Failed to process remote command;\n\n${remoteCommand?.slice(0, 500)}\n\nReason: ${e?.message}`, 20000);
+}
+
+function emitListeningState(wss) {
+    if(!mainWindow || mainWindow.isDestroyed()) return;
+
+    const addressObj = wss.httpServer?.address();
+
+    if(!addressObj) return;
+
+    mainWindow.webContents.send('serverListening', {
+        address: addressObj.address,
+        family: addressObj.family,
+        port: addressObj.port
+    });
+}
+
 export function startLocalWSS() {
+    // A recreated window (macOS activate) missed the one-shot 'listening' event and
+    // would sit on OFFLINE forever, so just re-announce instead of binding twice
+    if(wssRef) {
+        emitListeningState(wssRef);
+        if(clients.size > 0) wssRef.onClientChange?.(true);
+
+        return wssRef;
+    }
+
     const server = http.createServer((req, res) => {
         req.socket.destroy();
     });
 
-    const wss = new WebSocketServer({ noServer: true });
+    const wss = new WebSocketServer({ noServer: true, maxPayload: 65536, perMessageDeflate: false });
     wss.httpServer = server;
 
     server.on('upgrade', (request, socket, head) => {
         const origin = request.headers.origin || 'unknown';
+
+        // http drops its own listener on upgrade, a reset here would otherwise throw
+        socket.on('error', err => console.error('[server] upgrade socket error:', err?.message));
 
         if(ALLOWED_ORIGIN?.length > 0 && !ALLOWED_ORIGIN.includes(origin)) {
             if(wss.onUnauthorized) wss.onUnauthorized(origin);
@@ -163,21 +221,18 @@ export function startLocalWSS() {
         ws.on('close', () => {
             clients.delete(ws);
 
-            if(wss.onClientChange) wss.onClientChange(false);
+            if(clients.size <= 1) warnedAboutMultipleClients = false;
+            if(clients.size === 0) wss.onClientChange?.(false);
+        });
+
+        // ws requires this, without it a client resetting mid-frame throws
+        ws.on('error', err => {
+            console.error('[server] client socket error:', err?.message);
+            clients.delete(ws);
         });
     });
 
-    wss.httpServer.on('listening', () => {
-        if(!mainWindow || mainWindow.isDestroyed()) return;
-
-        const addressObj = wss.httpServer.address();
-
-        mainWindow.webContents.send('serverListening', {
-            address: addressObj.address,
-            family: addressObj.family,
-            port: addressObj.port
-        });
-    });
+    wss.httpServer.on('listening', () => emitListeningState(wss));
 
     wss.onClientChange = (isConnected, origin) => {
         if(!mainWindow || mainWindow.isDestroyed()) return;
@@ -196,6 +251,17 @@ export function startLocalWSS() {
         });
     };
 
+    // Emitted asynchronously, so with no listener EADDRINUSE takes the process down
+    // and the window is left showing OFFLINE forever
+    server.on('error', err => {
+        const reason = err?.code === 'EADDRINUSE'
+            ? `Port ${PORT} is already in use, is another copy of OmniChess running?`
+            : `Server error: ${err?.message}`;
+
+        console.error('[server]', reason);
+        toast('error', reason, 20000);
+    });
+
     server.listen(PORT, '127.0.0.1');
 
     wssRef = wss;
@@ -211,6 +277,7 @@ export function stopLocalWSS() {
     }
 
     clients.clear();
+    warnedAboutMultipleClients = false;
 
     wssRef.close();
     wssRef.httpServer?.close();

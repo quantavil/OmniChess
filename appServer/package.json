@@ -4,7 +4,7 @@
 	"description": "A local chess server for the OmniChess GUI",
 	"main": "backend/main.js",
 	"scripts": {
-		"test": "echo \"Error: no test specified\" && exit 1",
+		"test": "node --test tests/*.test.mjs",
 		"start": "electron .",
 		"build": "electron-builder --publish never"
 	},
@@ -22,6 +22,9 @@
 	},
 	"build": {
 		"productName": "OmniChess",
+		"files": [
+			"!tests{,/**/*}"
+		],
 		"artifactName": "OmniChess-Setup-${version}.${ext}",
 		"win": {
 			"icon": "ui/images/icon.png"
