@@ -91,10 +91,10 @@ bun run build
 This outputs the compiled single-file userscript to `userscript/dist/main.js`.
 
 ### Running Tests
-Verify coordinate mapping calculations:
 ```bash
-cd userscript
-bun test
+bun test ./tests                  # web GUI (from the repository root)
+cd userscript && bun test         # userscript
+cd appServer && npm test          # desktop engine server (recent Node)
 ```
 
 ---
