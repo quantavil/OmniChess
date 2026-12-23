@@ -231,6 +231,7 @@ input:focus {
     padding-left: 18px;
     border-color: rgba(255, 255, 255, 0.1);
 }
+.dropdown-input-container:focus-within:not(:has(input:disabled)) .dropdown-list-container,
 .dropdown-input-container:hover:not(:has(input:disabled)) .dropdown-list-container {
     display: block;
 }

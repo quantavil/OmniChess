@@ -174,6 +174,22 @@ function updateSabRequiringElems() {
         [...document.querySelectorAll('.requires-sab')].forEach(x => x.classList.remove('requires-sab'));
 }
 
+function setupCompactHeader() {
+    const compactClass = 'header-compact';
+
+    function syncHeader() {
+        const y = window.scrollY;
+        const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+
+        // Separate thresholds keep the header's own height change from flipping the state back
+        if(y <= 8) document.body.classList.remove(compactClass);
+        else if(y > 40 && scrollable > 70) document.body.classList.add(compactClass);
+    }
+
+    window.addEventListener('scroll', syncHeader, { passive: true });
+    syncHeader();
+}
+
 export async function initGUI() {
     if(initialized) return;
 
@@ -241,6 +257,7 @@ export async function initGUI() {
 
     monitorInstances();
     monitorInstanceTabs();
+    setupCompactHeader();
 
     fillProfileTabs();
     fillTextToSpeechVoices();

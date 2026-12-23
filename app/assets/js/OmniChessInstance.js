@@ -451,6 +451,9 @@ export default class OmniChessInstance {
 
         this.pV[profile].lc0WeightName = weightName;
 
+        // Settings refreshes call this for every engine, only Lc0 has weights
+        if(this.getEngineOmniChessObj(profile)?.type !== 'lc0') return;
+
         this.contactEngine('setZeroWeights', [await LOAD_FILE_AS_UINT8_ARRAY(`assets/lc0-nets/${weightName}`)], profile);
     }
 

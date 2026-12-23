@@ -9,6 +9,7 @@
 		<meta property="og:title" content="Advanced Chess Assist">
 		<meta property="og:description" content="OmniChess allows you to configure engines, visuals, and other assistance features for real‑time chess assistance on popular sites such as Chess.com.">
 		<meta name="viewport" content="width=device-width, initial-scale=1.0">
+		<meta name="theme-color" content="#29292e">
 		<script src="coi-serviceworker.js?v=2"></script>
 		<link rel="manifest" href="manifest.json" />
 		<link rel="modulepreload" href="./assets/js/init.js">
@@ -53,28 +54,55 @@
 		<audio id="silence-audio" class="hidden" src="assets/audio/sound_of_silence.wav" autoplay loop controls></audio>
 
 
+		<!-- LOADING SCREEN, dismissed by init.js -->
+		<div id="loading-screen" aria-hidden="true">
+			<img src="../assets/images/logo-192.png" alt="">
+			<div class="loading-bar"></div>
+		</div>
+
 		<!-- INSTALL NOTIFICATION -->
 		<div id="install-notification" class="hidden">
-			<div id="install-title">NO USERSCRIPT DETECTED</div>
-			<div id="install-buttons">
-				<div class="small-buttons">
-					<div class="language-dropdown-input"><div class="dropdown-input-container">
-						<img class="selected-language-img" src="../assets/images/flags/us.svg">
-						<div class="dropdown-list-container">
+			<div id="install-card">
+				<div id="install-card-header">
+					<div id="install-title">NO USERSCRIPT DETECTED</div>
+					<div class="small-buttons">
+						<div class="language-dropdown-input"><div class="dropdown-input-container">
+							<img class="selected-language-img" src="../assets/images/flags/us.svg">
+							<div class="dropdown-list-container">
+							</div>
+						</div></div>
+						<a class="install-open-home-btn omnichess-fancy-button" href="../install" title="Open Documentation" data-icon="book"></a>
+					</div>
+				</div>
+				<p class="install-description" data-translation-install-description>OmniChess reads the board on chess sites through a userscript. Set it up once and this page does the rest.</p>
+				<ol class="install-steps">
+					<li>
+						<div class="install-step-text">
+							<strong data-translation-install-step-manager>Add a userscript manager</strong>
+							<span data-translation-install-step-manager-hint>A browser extension that runs userscripts.</span>
 						</div>
-					</div></div>
-					<a class="install-open-home-btn" href="../install" title="Open Documentation">( ╹ -╹)?</a>
-				</div>
-				<div id="install-buttons-inner-container">
-					<a href="https://www.tampermonkey.net/" class="install-notification-btn tampermonkey-btn" target="_about">Tampermonkey</a>
-					<a href="https://greasyfork.org/en/scripts/459137" class="install-notification-btn install-userscript-btn" target="_about">Install Userscript</a>
-				</div>
-			</div>
-			<div id="install-mobile-container">
-				<div class="install-subtitle">Mobile users can try these ♡ ⤵</div>
-				<div id="install-buttons-mobile">
-					<a href="https://play.google.com/store/apps/details?id=com.lemurbrowser.exts" class="install-notification-btn install-lemur-btn" target="_about">(Android) Lemur</a>
-					<a href="../install/" class="install-notification-btn install-ios-btn" target="_about">(iOS) 😔</a>
+						<a href="https://www.tampermonkey.net/" class="install-notification-btn tampermonkey-btn" target="_about">Tampermonkey</a>
+					</li>
+					<li>
+						<div class="install-step-text">
+							<strong data-translation-install-step-script>Install the OmniChess userscript</strong>
+							<span data-translation-install-step-script-hint>Confirm the install prompt of your manager.</span>
+						</div>
+						<a href="https://greasyfork.org/en/scripts/586665-omnichess" class="install-notification-btn install-userscript-btn" target="_about">Install Userscript</a>
+					</li>
+					<li>
+						<div class="install-step-text">
+							<strong data-translation-install-step-reload>Reload this page</strong>
+							<span data-translation-install-step-reload-hint>Then open a game on a supported chess site.</span>
+						</div>
+					</li>
+				</ol>
+				<div id="install-mobile-container">
+					<div class="install-subtitle">Mobile users can try these ♡ ⤵</div>
+					<div id="install-buttons-mobile">
+						<a href="https://play.google.com/store/apps/details?id=com.lemurbrowser.exts" class="install-notification-btn install-lemur-btn" target="_about">(Android) Lemur</a>
+						<a href="../install/" class="install-notification-btn install-ios-btn" target="_about">(iOS) 😔</a>
+					</div>
 				</div>
 			</div>
 		</div>
@@ -88,7 +116,7 @@
 					<div id="omnichess-logo-secondary">Chess Assistance</div>
 				</div>
 			</a>
-			<a id="update-your-userscript-notification" class="hidden" href="https://greasyfork.org/en/scripts/583158">UPDATE YOUR USERSCRIPT, NEW FEATURES MIGHT NOT WORK ON YOUR VERSION</a>
+			<a id="update-your-userscript-notification" class="hidden" href="https://greasyfork.org/en/scripts/586665-omnichess">UPDATE YOUR USERSCRIPT, NEW FEATURES MIGHT NOT WORK ON YOUR VERSION</a>
 			<div id="omnichess-is-free-reminder">
 				<span>(´｡• ◡ •｡`) ♡ <span id="omnichess-is-free-reminder-text">Help by giving feedback!</span> ⤵</span>
 				<div class="omnichess-social-actions">
@@ -97,7 +125,7 @@
 						<div class="dropdown-list-container">
 						</div>
 					</div></div>
-					<a class="header-social-button greasyfork-button omnichess-fancy-button" href="https://greasyfork.org/en/scripts/583158/feedback" target="_blank" title="Give OmniChess positive feedback on Greasyfork" data-icon="chat"></a>
+					<a class="header-social-button greasyfork-button omnichess-fancy-button" href="https://greasyfork.org/en/scripts/586665-omnichess/feedback" target="_blank" title="Give OmniChess positive feedback on Greasyfork" data-icon="chat"></a>
 					<a class="header-social-button github-button omnichess-fancy-button" href="https://github.com/quantavil/OmniChess" target="_blank" title="Star OmniChess on GitHub" data-icon="github"></a>
 				</div>
 			</div>
@@ -181,7 +209,7 @@
 				<div id="settings-navbar-container" class="hidden">
 					<div id="settings-navbar">
 						<div id="settings-navbar-global" class="selected" data-type="global">Global</div>
-						<div id="settings-navbar-instance" data-type="instance">
+						<div id="settings-navbar-instance" data-type="instance" tabindex="0">
 							<div class="dropdown-title"><span class="text-content">Instance</span><div class="arrow-down-icon"></div></div>
 							<div class="dropdown-content">
 							</div>
@@ -208,6 +236,7 @@
 					
 					<div id="settings-navbar-subtitle">Settings affect every instance</div>
 					<div id="settings-panels">
+					<div class="setting-column">
 						<div class="setting-panel">
 							<div class="setting-panel-title"><span class="engine-panel-title">Engine</span> <span class="header-icon" data-icon="gear"></span></div>
 							<div class="checkbox-input custom-input"><div><div class="input-title">Enabled</div>
@@ -218,7 +247,7 @@
 								<a href="../faq/" target="_blank"><div class="input-subtitle">Read more here</div></a></div>
 
 								<div class="floaty-wrapper">
-									<button class="open-floaty-btn omnichess-fancy-button">⚙️</button>
+									<button class="open-floaty-btn omnichess-fancy-button" data-icon="gear"></button>
 								    <dialog id="engine-floaty">
 										<div class="floaty-container">
 											<section class="floaty-header">
@@ -237,11 +266,12 @@
 														<div class="dropdown-input-container">
 															<input disabled type="text" additional-type="dropdown" data-key="chessEngine" data-default-value="stockfish-18-lite-single" placeholder="Stockfish 18 Lite"><div class="dropdown-icon"></div>
 															<div class="dropdown-list-container">
+																<div class="dropdown-item" data-value="stockfish-19-lite-single">Stockfish 19 Lite Single <span class="engine-type-tag list-tag">WASM</span> <span class="engine-type-tag list-tag">NNUE</span> <span class="engine-size-tag list-tag">(2MB)</span></div>
 																<div class="dropdown-item" data-value="stockfish-18-single">
 																Stockfish 18 <span class="engine-type-tag list-tag">WASM</span> <span class="engine-type-tag list-tag">NNUE</span> <span class="engine-size-tag list-tag">(108MB)</span>
 																</div>
 																<div class="dropdown-item" data-value="stockfish-18-lite-single">
-																Stockfish 18 Lite <span class="engine-type-tag list-tag">WASM</span> <span class="engine-size-tag list-tag">(7MB)</span>
+																Stockfish 18 Lite <span class="engine-type-tag list-tag">WASM</span> <span class="engine-size-tag list-tag">(7MB)</span> <span class="list-tag" data-translation-default-tag>Default</span>
 																</div>
 																<div class="dropdown-item" data-value="stockfish-17-single">
 																Stockfish 17 <span class="engine-type-tag list-tag">WASM</span> <span class="engine-type-tag list-tag">NNUE</span> <span class="engine-size-tag list-tag">(66MB)</span>
@@ -253,7 +283,7 @@
 																💖 Fairy Stockfish 14 <span class="engine-type-tag list-tag">WASM</span> <span class="engine-size-tag list-tag">(2MB)</span> <span class="variants-engine-tag list-tag">Variants</span> <span class="stable-engine-tag list-tag">Stable</span>
 																</div>
 																<div class="dropdown-item" data-value="maia3">
-																Maia 3 <span class="engine-type-tag list-tag">WASM</span> <span class="engine-size-tag list-tag">(44MB)</span> <span class="list-tag" data-translation-default-tag>Default</span> <span class="realistic-engine-tag list-tag">Realistic</span>
+																Maia 3 <span class="engine-type-tag list-tag">WASM</span> <span class="engine-size-tag list-tag">(44MB)</span> <span class="realistic-engine-tag list-tag">Realistic</span>
 																</div>
 																<div class="dropdown-item requires-sab" data-value="lc0">
 															    Lc0<span class="engine-type-tag list-tag">WASM</span> <span class="engine-size-tag list-tag">(900KB)</span> <span class="realistic-engine-tag list-tag">Realistic</span>
@@ -297,7 +327,7 @@
 							<div id="engine-elo-input" class="textfield-input custom-input"><div><div class="input-title">Engine ELO</div>
 								<div class="input-subtitle">Higher number, stronger engine</div></div>
 								<div class="floaty-wrapper">
-									<button class="open-floaty-btn omnichess-fancy-button">⚙️</button>
+									<button class="open-floaty-btn omnichess-fancy-button" data-icon="gear"></button>
 								    <dialog id="elo-floaty">
 										<div class="floaty-container">
 											<section class="floaty-header">
@@ -403,6 +433,8 @@
 								<input type="textfield" data-key="maxMovetime" data-default-value="0" data-between="0-100000">
 							</div>
 						</div>
+					</div>
+					<div class="setting-column">
 						<div class="setting-panel">
 							<div class="setting-panel-title"><span class="visual-panel-title">Visual</span> <span class="header-icon" data-icon="eye"></span></div>
 							<div class="floaty-input custom-input">
@@ -595,6 +627,8 @@
 								</div>
 							</div>
 						</div>
+					</div>
+					<div class="setting-column">
 						<div class="setting-panel">
 							<div class="setting-panel-title"><span class="audible-panel-title">Audible</span> <span class="header-icon" data-icon="volume"></span></div>
 							<div class="checkbox-input custom-input"><div><div class="input-title">Move TTS</div>
@@ -659,6 +693,8 @@
 								</div>
 							</div>
 						</div>
+					</div>
+					<div class="setting-column">
 						<div class="setting-panel">
 							<div class="setting-panel-title"><span class="misc-panel-title">Miscellaneous</span> <span class="header-icon" data-icon="book"></span></div>
 					<div class="checkbox-input custom-input"><div><div class="input-title">Ghost Script</div>
@@ -731,9 +767,12 @@
 						<input type="color" data-key="boardColorHex" data-no-profile="true" data-default-value="#c5b8a5">
 					</div>
 				</div>
+					</div>
 			</div>
 		</div>
-		
+			</div>
+		</div>
+
 		<div id="board-drawings"></div>
 
 		<script src="./assets/js/misc/toastMessage.js"></script>

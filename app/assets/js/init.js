@@ -4,6 +4,10 @@ import { highlightSettingElem, initGUI } from './gui.js';
 
 let started = false;
 
+function dismissLoadingScreen() {
+    document.querySelector('#loading-screen')?.classList.add('is-done');
+}
+
 function displayNoUserscriptNotification(isEnable) {
     if(isEnable)
         installNotificationElem.classList.add('hidden');
@@ -183,10 +187,12 @@ async function attemptStarting() {
         initGUI();
         processUrlParams();
         startCommLink();
+        dismissLoadingScreen();
 
         console.log('Userscript ready! Listening to instance calls...');
     } else {
         displayNoUserscriptNotification();
+        dismissLoadingScreen();
     }
 }
 

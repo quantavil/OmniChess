@@ -11,7 +11,8 @@ import { initMediaSession } from './media.js';
 import { setThemeColorHex } from '../gui.js';
 
 
-const processedElems = [];
+// Last value handled per input, to skip repeats of the same change
+const processedValues = new Map();
 
 function setAdvancedEloCheckboxChecked(isChecked) {
     const isUsingExternalEngine = IS_EXTERNAL_ENGINE_SETTING_ACTIVE[SETTING_FILTER_OBJ.profileID];
@@ -30,12 +31,7 @@ function setAdvancedEloCheckboxChecked(isChecked) {
 export function runSettingChangeObserver(inputElem, delayMs = 0, wasCalledByUpdateLoop) { setTimeout(async () => {
     const value = getInputValue(inputElem);
     const valueExists = typeof value === 'boolean' || value;
-    const alreadyProcessed = processedElems.find(arr => {
-        const elem = arr[0],
-              val = arr[1];
-            
-        return elem === inputElem && val === value;
-    });
+    const alreadyProcessed = processedValues.get(inputElem) === value;
 
     if(alreadyProcessed && inputElem.dataset.key === 'pip')
         return;
@@ -263,5 +259,5 @@ export function runSettingChangeObserver(inputElem, delayMs = 0, wasCalledByUpda
             break;
     }
 
-    processedElems.push([inputElem, value]);
+    processedValues.set(inputElem, value);
 }, delayMs); }

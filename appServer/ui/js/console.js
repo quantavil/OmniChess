@@ -146,3 +146,13 @@ async function removeConsoleView(identifierObj) {
         CONSOLE_OBJS.delete(identifierObj.identifierKey);
     }
 }
+
+// Collapses the header and the engine list so the consoles get the whole window
+const panelsToggle = document.getElementById('panelsToggle');
+
+panelsToggle.onclick = () => {
+    const isCollapsed = document.body.classList.toggle('panels-collapsed');
+
+    panelsToggle.textContent = isCollapsed ? 'Show panels' : 'Hide panels';
+    panelsToggle.setAttribute('aria-expanded', String(!isCollapsed));
+};

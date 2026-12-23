@@ -106,7 +106,7 @@ export default async function setupEnvironment(startpos, dimensions) {
                     </div>
                 </div>
                 <div class="instance-misc">
-                    <div class="instance-settings-btn ${IS_INSTANCE_SETTING_BTN_DISABLED ? 'disabled' : ''} omnichess-fancy-button" title="${TRANS_OBJ?.openInstanceSettingsBtn ?? 'Open Instance Settings'}">⚙️</div>
+                    <div class="instance-settings-btn ${IS_INSTANCE_SETTING_BTN_DISABLED ? 'disabled' : ''} omnichess-fancy-button" title="${TRANS_OBJ?.openInstanceSettingsBtn ?? 'Open Instance Settings'}">${window.OmniChess_ICONS.gear}</div>
                     <div class="instance-info-text"></div>
                 </div>
             </div>
@@ -167,7 +167,10 @@ export default async function setupEnvironment(startpos, dimensions) {
         this.boardResizeObserver = new ResizeObserver(entries => {
             const width = entries[0].target.getBoundingClientRect().width;
 
-            chessgroundElem.style.height = `${GET_BOARD_HEIGHT_FROM_WIDTH(width, boardDimensions)}px`;
+            // Resizing inside the callback would loop with the board drawer's observer on the body
+            requestAnimationFrame(() => {
+                chessgroundElem.style.height = `${GET_BOARD_HEIGHT_FROM_WIDTH(width, boardDimensions)}px`;
+            });
         });
         this.boardResizeObserver.observe(chessgroundElem);
 
@@ -175,7 +178,8 @@ export default async function setupEnvironment(startpos, dimensions) {
             disableContextMenu: true,
             selectable: { enabled: false }, 
             draggable: { enabled: false }, 
-            drawable: { enabled: false, eraseOnClick: false }, 
+            // Right click (and drag) to sketch arrows and circles on the GUI board
+            drawable: { enabled: true, eraseOnClick: true },
             animation: { enabled: false },
             dimensions: boardDimensions, 
             orientation,

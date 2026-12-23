@@ -506,3 +506,21 @@ button { cursor: pointer; border: none; border-radius: 4px; transition: 0.2s; }
     font-size: 13px;
     font-weight: 600;
 }
+
+#panels-toolbar {
+    display: flex;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: 4px;
+}
+#panels-toolbar button {
+    padding: 4px 14px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+}
+body.panels-collapsed > #omnichess-header,
+body.panels-collapsed > header,
+body.panels-collapsed > #engineGrid {
+    display: none;
+}

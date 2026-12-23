@@ -97,6 +97,11 @@ export default async function calculateBestMoves(currentFen, config = {}) {
         // some engines crash! Some variants have such positions legally though.
         if(!isCustomVariant && IS_PLAYER_ATTACKING_KING(analyzedFen, analyzedFen.split(' ')[1])) return;
 
+        // Checked again: another call may have started a search during the awaits above. A second
+        // "go" without a "bestmove" in between can crash the engine. The latest position is
+        // calculated once the running search reports its "bestmove".
+        if(this.isEngineCalculating(profileName)) return;
+
         this.pV[profileName].lastCalculatedFen = currentFen;
         this.pV[profileName].lastFen = currentFen;
         this.pV[profileName].pendingCalculations.push({ 'fen': currentFen, 'startedAt': Date.now(), 'finished': false });
