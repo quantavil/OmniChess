@@ -38,7 +38,7 @@
 // @grant       GM_notification
 // @grant       unsafeWindow
 // @run-at      document-start
-// @version     1.2.0
+// @version     1.3.0
 // @namespace   https://github.com/quantavil/OmniChess
 // @license     GPL-3.0
 // ==/UserScript==
