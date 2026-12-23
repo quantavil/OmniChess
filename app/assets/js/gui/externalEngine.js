@@ -4,7 +4,6 @@ import { setInputValue, initializeSettingInputElem } from './domInputs.js';
 export async function updateEnginesList(engines) {
     const installText = document.querySelector('#install-omnichess-server-text');
     const dropdownListContainer = externalChessEngineDropdown.querySelector('.dropdown-list-container');
-    const input = externalChessEngineDropdown.querySelector('input');
 
     const selectedEngineID = await GET_GM_CFG_VALUE('externalChessEngine', SETTING_FILTER_OBJ.instanceID, SETTING_FILTER_OBJ.profileID);
 
@@ -72,8 +71,9 @@ export async function updateEnginesList(engines) {
         const engineId = String(engine.engineId);
         const alreadyExistingItem = dropdownListContainer.querySelector(`[data-value="${engineId}"]`);
 
+        // The stored ID is type converted (numeric IDs become numbers), compare as strings
         if(alreadyExistingItem) {
-            if(engine.engineId === selectedEngineID) {
+            if(engineId === String(selectedEngineID)) {
                 alreadyExistingItem.click();
                 foundSelectedEngineID = true;
             }
@@ -85,7 +85,7 @@ export async function updateEnginesList(engines) {
         item.className = 'dropdown-item large';
         item.dataset.value = engineId;
 
-        if(engine.engineId === selectedEngineID) {
+        if(engineId === String(selectedEngineID)) {
             item.classList.add(selectedItemClass);
             foundSelectedEngineID = true;
         }
@@ -120,19 +120,15 @@ export async function updateEnginesList(engines) {
     }
 
     if(!foundSelectedEngineID) {
+        if(selectedEngineID && engines.length) {
+            const notAvailableText = TRANS_OBJ?.noExternalEngineAnymore ?? 'The previously selected EXTERNAL engine is not available anymore. Select a new one.';
+
+            toast.warning(`${notAvailableText}\n\n(ID: ${selectedEngineID})`, 5000);
+        }
+
+        // Fall back to the first engine so that one stays active
         setTimeout(() => {
-            dropdownListContainer?.firstChild?.click();
-        }, 100);
-    } else if(!foundSelectedEngineID && selectedEngineID) {
-        const notAvailableText = TRANS_OBJ?.noExternalEngineAnymore ?? 'The previously selected EXTERNAL engine is not available anymore. Select a new one.';
-
-        toast.warning(`${notAvailableText}${selectedEngineID ? `\n\n(ID: ${selectedEngineID})` : ''}`, 5000);
-        input.value = '';
-
-        toggleDropdown();
-
-        setTimeout(() => {
-            input.dispatchEvent(new Event('change'));
+            dropdownListContainer.querySelector('.dropdown-item')?.click();
         }, 100);
     }
 }

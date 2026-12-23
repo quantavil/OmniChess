@@ -14,21 +14,21 @@ export default async function updateSettings(updateObj) {
 
     // Handle profiles which engine is disabled
     for(const profileObj of profilesWithDisabledEngine) {
-        const profileName = profileObj.name;
-        const profileVariables = this.pV[profileName];
+        const disabledProfileName = profileObj.name;
 
-        if(profileVariables) {
-            this.killEngine(profileName);
+        if(this.pV[disabledProfileName]) {
+            this.killEngine(disabledProfileName);
 
-            return;
+            // Killing an unrelated profile's engine must not abort this profile's update
+            if(disabledProfileName === profileName) return;
         }
     }
     
     // Handle profiles which do not exist anymore
-    for(const profileName of nonexistingProfilesWithEngine) {
-        this.killEngine(profileName);
+    for(const deadProfileName of nonexistingProfilesWithEngine) {
+        this.killEngine(deadProfileName);
 
-        return;
+        if(deadProfileName === profileName) return;
     }
 
     const chessVariant = FORMAT_VARIANT(await this.getConfigValue(this.configKeys.chessVariant, profileName));
@@ -51,8 +51,11 @@ export default async function updateSettings(updateObj) {
     const didUpdateSearchNodes = findSetting(this.configKeys.engineNodes);
 
     if(didUpdateVariant || didUpdate960Mode) {
-        this.set960Mode(useChess960, profileName);
-        this.engineStartNewGame(didUpdateVariant ? chessVariant : this.pV[profileName].chessVariant, profileName);
+        // A profile whose engine is off was never loaded and has nothing to restart
+        if(this.pV[profileName]) {
+            this.set960Mode(useChess960, profileName);
+            this.engineStartNewGame(didUpdateVariant ? chessVariant : this.pV[profileName].chessVariant, profileName);
+        }
 
         return;
     }
@@ -75,7 +78,9 @@ export default async function updateSettings(updateObj) {
     }
 
     if(didUpdateAdvancedElo) {
-        this.updateAdvancedModeStatus(profileName, settingValue);
+        // createAndLoadSpecificEngine builds the pV entry itself
+        if(this.pV[profileName]) this.updateAdvancedModeStatus(profileName, settingValue);
+
         this.createAndLoadSpecificEngine(profileName);
     }
 
@@ -96,16 +101,16 @@ export default async function updateSettings(updateObj) {
     if(didUpdateElo)
         this.setEngineElo(await this.getConfigValue(this.configKeys.engineElo, profileName), isDirectlyCausedByUser, profileName);
 
-    if(didUpdateAdvancedEloDepth) {
+    if(didUpdateAdvancedEloDepth && this.pV[profileName]) {
         this.pV[profileName].searchDepth = settingValue;
     }
 
     if(didUpdateSearchNodes) {
-        this.pV[profileName].engineNodes = settingValue;
+        if(this.pV[profileName]) this.pV[profileName].engineNodes = settingValue;
         updatePipData({ 'goalDepth': null });
     }
 
-    if(didUpdateLc0Weight)
+    if(didUpdateLc0Weight && this.pV[profileName])
         this.setEngineWeight(await this.getConfigValue(this.configKeys.lc0Weight, profileName), profileName);
 
     if(didUpdateMultiPV)

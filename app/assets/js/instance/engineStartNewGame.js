@@ -12,14 +12,19 @@ async function startWithBasicOptions(variant, engineName, profile) {
 }
 
 async function startWithDynamicOptions(variant, engineName, profile) {
-    await onDynamicOptionsReady(profile) //.catch(err => toast.error(`onDynamicOptionsReady failed: "${err.message}"`, 5000));
-    
+    // Rejects after a timeout. Without the catch the profile never started analyzing.
+    await onDynamicOptionsReady(profile)
+        .catch(err => toast.warning(`Engine options timed out: "${err.message}"`, 5000));
+
     const advancedEloDepth = await this.getConfigValue(this.configKeys.advancedEloDepth, profile);
     const engineNodes = await this.getConfigValue(this.configKeys.engineNodes, profile);
     const allSavedOptions = await GET_GM_VALUES_STARTS_WITH('DYNAMIC_', this.instanceID, profile);
     const isExternal = IS_EXTERNAL_ENGINE_SETTING_ACTIVE[profile];
 
-    if(engineName === 'lc0' && !isExternal && this.pV[profile].lc0WeightName.includes('maia') && engineNodes > 1) {
+    // The engine may have been closed while waiting
+    if(!this.pV[profile]) return;
+
+    if(engineName === 'lc0' && !isExternal && this.pV[profile].lc0WeightName?.includes('maia') && engineNodes > 1) {
         const msg = TRANS_OBJ?.maiaNodeWarning ?? 'Maia weights work best with no search, please only use one (1) search node!';
         toast.warning(msg, 5000);
     }
@@ -43,33 +48,39 @@ async function startWithDynamicOptions(variant, engineName, profile) {
     3.) When the chess variant changes. */
 export default async function engineStartNewGame(variant, profile) {
     const chessVariant = FORMAT_VARIANT(variant);
-    const engineName = await this.getEngineName(profile);
-    updatePipData({ engineName: GET_HUMAN_READABLE_ENGINE_NAME(engineName) });
-    const playerColor = await this.getPlayerColor(profile);
-    const isAdvancedElo = await this.getConfigValue(this.configKeys.enableAdvancedElo, profile);
 
+    // Instance wide resets run once, so looping over the profiles below
+    // does not wipe another profile's dynamic options state.
     resetDynamicOptionsReady();
-
-    if(!profile) {
-        Object.keys(this.pV).forEach(profileName => {
-            this.clearHistoryVariables(profileName);
-        });
-    } else this.clearHistoryVariables(profile);
-
     this.kingMoved = ''; // reset king moved check
 
-    if(this.MoveEval) this.MoveEval.startNewGame(playerColor);
+    // MoveEval is shared by all profiles of the instance
+    if(this.MoveEval) this.MoveEval.startNewGame(await this.getPlayerColor());
 
-    if(this.isEngineCalculating(profile))
-        this.engineStopCalculating(profile, 'Engine was calculating while a new game was started!');
+    const startForProfile = async profileName => {
+        const engineName = await this.getEngineName(profileName);
+        const isAdvancedElo = await this.getConfigValue(this.configKeys.enableAdvancedElo, profileName);
 
-    this.sendMsgToEngine('isready', profile); // not really necessary but not bad to have
-    this.sendMsgToEngine('uci', profile); // to display variants and other details
-    this.sendMsgToEngine('ucinewgame', profile); // very important to be before setting variant and so forth
-        
-    if(isAdvancedElo) await startWithDynamicOptions.bind(this)(chessVariant, engineName, profile);
-    else await startWithBasicOptions.bind(this)(chessVariant, engineName, profile);
+        if(!this.pV[profileName]) return;
 
-    this.sendMsgToEngine('position startpos', profile);
-    if(engineName !== 'lc0') this.sendMsgToEngine('d', profile);
+        updatePipData({ engineName: GET_HUMAN_READABLE_ENGINE_NAME(engineName) });
+        this.clearHistoryVariables(profileName);
+
+        if(this.isEngineCalculating(profileName))
+            this.engineStopCalculating(profileName, 'Engine was calculating while a new game was started!');
+
+        this.sendMsgToEngine('isready', profileName); // not really necessary but not bad to have
+        this.sendMsgToEngine('uci', profileName); // to display variants and other details
+        this.sendMsgToEngine('ucinewgame', profileName); // very important to be before setting variant and so forth
+
+        if(isAdvancedElo) await startWithDynamicOptions.bind(this)(chessVariant, engineName, profileName);
+        else await startWithBasicOptions.bind(this)(chessVariant, engineName, profileName);
+
+        this.sendMsgToEngine('position startpos', profileName);
+        if(engineName !== 'lc0') this.sendMsgToEngine('d', profileName);
+    };
+
+    // Without a profile (a new match was started) every loaded profile gets a new game
+    if(profile) await startForProfile(profile);
+    else await Promise.all(Object.keys(this.pV).map(startForProfile));
 }

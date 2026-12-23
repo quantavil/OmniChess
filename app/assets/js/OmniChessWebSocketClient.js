@@ -6,6 +6,7 @@ class OmniChessWebSocketClient {
         this.socket = null;
         this.onEvent = onEvent;
         this.reconnectionAttempts = 0;
+        this.reconnectTimeout = null;
     }
 
     _emit(type, data = null) {
@@ -45,6 +46,8 @@ class OmniChessWebSocketClient {
         };
 
         this.socket.onclose = (event) => {
+            window.wsConnectionOpen = false;
+
             const isAnyProfileUsingExternal = Object.values(IS_EXTERNAL_ENGINE_SETTING_ACTIVE)
                 .find(v => v) ? true : false;
             const shouldReconnect = isAnyProfileUsingExternal
@@ -59,10 +62,13 @@ class OmniChessWebSocketClient {
 
             this.reconnectionAttempts += 1;
 
-            window.wsConnectionOpen = false;
+            if(this.reconnectionAttempts < 9999) {
+                // Back off, a refused connection otherwise gets retried in a tight loop
+                const delay = Math.min(5000, this.reconnectionAttempts * 250);
 
-            if(this.reconnectionAttempts < 9999)
-                this.connect();
+                clearTimeout(this.reconnectTimeout);
+                this.reconnectTimeout = setTimeout(() => this.connect(), delay);
+            }
         };
 
         this.socket.onerror = (error) => {
@@ -109,6 +115,8 @@ class OmniChessWebSocketClient {
     }
 
     disconnect() {
+        clearTimeout(this.reconnectTimeout);
+
         if(this.socket) {
             this.socket.close();
             this.socket = null;

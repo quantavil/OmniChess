@@ -89,13 +89,14 @@ export default async function engineMessageProcessor(msg, profile) {
                 updatePipData({ 'depth': data?.depth, 'mate': data?.mate });
             }
 
-            if(data?.cp) {
+            // A dead even score is 0, which is falsy but still has to reach the eval bar
+            if(data?.cp != null) {
                 this.Interface.updateEval(data.cp, false, profile);
                 this.pV[profile].lastCp = Number(data.cp);
                 this.pV[profile].lastMate = null;
             }
 
-            if(data?.mate) {
+            if(data?.mate != null) {
                 this.Interface.updateEval(data.mate, true, profile);
                 this.pV[profile].lastMate = Number(data.mate);
                 this.pV[profile].lastCp = null;
@@ -203,7 +204,9 @@ export default async function engineMessageProcessor(msg, profile) {
 
             if(await this.getEngineName(profile) === 'lc0' || this.pV[profile].engineNodes > 0) {
                 updatePipData({ 'nodes': this.pV[profile].engineNodes, 'goalDepth': null });
-            } else {
+            } else if(!(IS_EXTERNAL_ENGINE_SETTING_ACTIVE?.[profile]
+                && await this.getConfigValue(this.configKeys.maxMovetime, profile))) {
+                // A movetime search has no target depth, keep the depth the engine reported
                 updatePipData({ 'depth': this.pV[profile].searchDepth, 'goalNodes': null });
             }
 

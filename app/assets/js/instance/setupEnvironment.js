@@ -2,7 +2,7 @@ import { omnichessInstanceContainer, settingsContainerElem } from '../gui/elemen
 import { incrementUserUsageStat } from '../gui/stats.js';
 
 export default async function setupEnvironment(startpos, dimensions) {
-    if(this.environmentSetupRun)
+    if(this.environmentSetupRun || this.instanceClosed)
         return;
 
     this.environmentSetupRun = true;
@@ -53,6 +53,9 @@ export default async function setupEnvironment(startpos, dimensions) {
         const fen = currentFen || this.variantStartPosFen;
 
         const orientation = await this.getPlayerColor();
+
+        // Closed while the settings above were being read, do not add the board back
+        if(this.instanceClosed) return;
 
         const boardDimensions = { 'width': dimensions[0], 'height': dimensions[1] };
         const instanceIdQuery = `[data-instance-id="${this.instanceID}"]`;
@@ -159,11 +162,14 @@ export default async function setupEnvironment(startpos, dimensions) {
 
         chessboardComponentsElem.classList.add(chessFont);
         
-        new ResizeObserver(entries => {
+        // Kept on the instance so close() can disconnect it
+        this.boardResizeObserver?.disconnect();
+        this.boardResizeObserver = new ResizeObserver(entries => {
             const width = entries[0].target.getBoundingClientRect().width;
 
             chessgroundElem.style.height = `${GET_BOARD_HEIGHT_FROM_WIDTH(width, boardDimensions)}px`;
-        }).observe(chessgroundElem);
+        });
+        this.boardResizeObserver.observe(chessgroundElem);
 
         this.chessground = window.ChessgroundX(chessgroundElem, { 
             disableContextMenu: true,

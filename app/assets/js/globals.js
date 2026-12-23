@@ -28,9 +28,15 @@ const DYNAMIC_BUTTONPRESS_BROADCAST_NAME = 'dynamicSettingButtonFeed';
 const SETTING_FILTER_OBJ = { 'type': 'global', 'instanceID': null, 'profileID': null };
 
 const EE_ACTIVE_STORAGE_KEY = 'IS_EXTERNAL_ENGINE_SETTING_ACTIVE';
-const IS_EXTERNAL_ENGINE_SETTING_ACTIVE = JSON.parse(
-    localStorage.getItem(EE_ACTIVE_STORAGE_KEY) || "{}"
-);
+// A corrupt value (or localStorage throwing) must not take the whole app down
+const IS_EXTERNAL_ENGINE_SETTING_ACTIVE = (() => {
+    try {
+        return JSON.parse(localStorage.getItem(EE_ACTIVE_STORAGE_KEY) || "{}") ?? {};
+    } catch(e) {
+        console.warn('Could not read the stored external engine state:', e?.message);
+        return {};
+    }
+})();
 
 const FI_NUMBER_FORMATTER = new Intl.NumberFormat('fi-FI');
 const ACTIVE_INPUT_LISTENERS = [];
@@ -327,10 +333,10 @@ function GET_TTS_VOICES() {
 function GET_SKILL_FROM_ELO(elo) {
     if(elo <= 500) {
         return -20;
-    } else if(elo >= 2850) {
-        return 19;
     } else if(elo >= 2900) {
         return 20;
+    } else if(elo >= 2850) {
+        return 19;
     } else {
         const range = (elo - 500) / (2850 - 500);
 
@@ -837,6 +843,10 @@ function REVERSE_FEN_TURN(fen) {
     else
         fenSplit[1] = 'w';
 
+    // An en passant square only belongs to the original side to move
+    if(fenSplit.length > 3)
+        fenSplit[3] = '-';
+
     return fenSplit.join(' ');
 }
 
@@ -1211,6 +1221,7 @@ function GET_UNIQUE_ID() {
 function GET_HUMAN_READABLE_ENGINE_NAME(name) {
     if (!name) return 'OmniChess';
     const mappings = {
+        'stockfish-19-lite-single': 'Stockfish 19 Lite',
         'stockfish-18-single': 'Stockfish 18',
         'stockfish-18-lite-single': 'Stockfish 18 Lite',
         'stockfish-17-single': 'Stockfish 17',

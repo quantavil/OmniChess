@@ -87,17 +87,26 @@
 			translateConfig();
 
 			if(firstLoad) {
-				const observer = new MutationObserver(m => {
-					if(mutationCounter<25) {
-						updateTextContent();
-					}
-	
-					document.querySelectorAll('.language-dropdown-input')
-						.forEach(initializeLanguageDropdown);
-	
-					mutationCounter++;
+				let retranslateTimeout = null;
+
+				// updateTextContent() mutates the DOM itself and board updates come in
+				// bursts, so coalesce them into one pass
+				const observer = new MutationObserver(() => {
+					if(retranslateTimeout !== null) return;
+
+					retranslateTimeout = setTimeout(() => {
+						retranslateTimeout = null;
+
+						if(mutationCounter < 25) {
+							updateTextContent();
+							mutationCounter++;
+						}
+
+						document.querySelectorAll('.language-dropdown-input')
+							.forEach(initializeLanguageDropdown);
+					}, 100);
 				});
-	
+
 				observer.observe(document, { childList: true, subtree: true });
 			}
 		} catch(error){
@@ -117,8 +126,11 @@
 
 	function translateConfig() {
 		Object.keys(configTranslations).map(async key => {
-			const parentElement = await WAIT_FOR_ELEMENT(`[data-key="${key}"]`);
+			// The default timeout is hours long, keys without an element would keep polling
+			const parentElement = await WAIT_FOR_ELEMENT(`[data-key="${key}"]`, 10000);
 			const customInputElem = parentElement?.closest('.custom-input');
+
+			if(!customInputElem) return;
 
 			const titleElement = customInputElem.querySelector('.input-title');
 			const subtitleElement = customInputElem.querySelector('.input-subtitle');

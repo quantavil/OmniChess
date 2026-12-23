@@ -28,6 +28,9 @@ export default async function renderFeedback(currentFen) {
             addText(to, 1.7, emoji, `opacity: 1;`, [0.8, 0.8]);
         }
 
+        // The engine may have been closed while the evaluation was running
+        if(!this.pV[profileName]) return;
+
         this.pV[profileName].activeFeedbackDisplays.push(...addedFeedbacks);
 
         if(feedbackOnExternalSite) {
@@ -62,6 +65,10 @@ export default async function renderFeedback(currentFen) {
     // Display new feedback
     for(const profileObj of profiles.filter(p => p.config.enableMoveRatings || p.config.enableEnemyFeedback)) {
         const profileName = profileObj.name;
+
+        // GET_PROFILES() returns every configured profile, pV only holds loaded engines
+        if(!this.pV[profileName]) continue;
+
         const lastFen = this.pV[profileName].lastFen;
         const feedbackEngineDepth = await this.getConfigValue(this.configKeys.feedbackEngineDepth, profileName);
         const enablePlayerFeedback = await this.getConfigValue(this.configKeys.enableMoveRatings, profileName);
@@ -82,7 +89,7 @@ export default async function renderFeedback(currentFen) {
 
             let fromFen = lastFen;
             
-            if(shouldReturnPlayerFeedbackDisabled || shouldReturnEnemyFeedbackDisabled) return;
+            if(shouldReturnPlayerFeedbackDisabled || shouldReturnEnemyFeedbackDisabled) continue;
             if(shouldReverseFen) fromFen = REVERSE_FEN_TURN(fromFen);
             if(!this.MoveEval) this.MoveEval = new MoveEvaluator();
 

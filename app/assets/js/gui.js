@@ -93,7 +93,7 @@ function fillChessVariantDropdowns(arr) {
 function fillTextToSpeechVoices() {
     const waitForTTSVoices = setInterval(() => {
         const ttsVoices = GET_TTS_VOICES();
-        if(ttsVoices?.length === 0) return;
+        if(!ttsVoices?.length) return; // false without speech synthesis support
 
         ttsVoices.forEach(x => addDropdownItem(ttsNameDropdownElem, x));
 

@@ -52,16 +52,24 @@ export default class Interface {
             this.OmniChessInstance.getConfigValue(cfgKeys.onlySuggestPieces, profile),
             this.OmniChessInstance.getConfigValue(cfgKeys.movesOnDemand, profile)
         ]);
+
+        // The profile or the instance may have been closed while the settings were being read
+        if(!this.OmniChessInstance.pV[profile] || this.OmniChessInstance.instanceClosed) return;
     
         const markedSquares = [[], []]; // [primary, secondary]
     
         const fillSquare = (square, style) => BoardDrawer.createShape('rectangle', square, {style});
     
         const handleOpponentDisplay = (square, elem) => {
-            const listener = BoardDrawer.addSquareListener(square, type => {
-                if(!elem) listener.remove();
+            // createShape returns false for a terminated drawer or an invalid square
+            if(!elem) return;
+
+            const listener = type => {
                 elem.style.display = type === 'enter' ? 'inherit' : 'none';
-            });
+            };
+
+            BoardDrawer.addSquareListener(square, listener);
+            (this.OmniChessInstance.pV[profile].activeSquareListeners ??= []).push(listener);
         };
     
         moveObjArr.forEach((mObj, idx) => {
@@ -141,6 +149,10 @@ export default class Interface {
     }
     
     removeMarkingFromProfile(p) {
+        if(!this.OmniChessInstance.pV[p]) return;
+
+        this.removeSquareListeners(p);
+
         this.OmniChessInstance.pV[p].activeGuiMoveMarkings.forEach(markingObj => {
             markingObj.oppArrowElem?.remove();
             markingObj.playerArrowElem?.remove();
@@ -148,6 +160,20 @@ export default class Interface {
         });
 
         this.OmniChessInstance.pV[p].activeGuiMoveMarkings = [];
+    }
+
+    removeSquareListeners(p) {
+        const BoardDrawer = this.OmniChessInstance.BoardDrawer;
+        const listeners = this.OmniChessInstance.pV[p].activeSquareListeners;
+
+        if(!BoardDrawer?.customActivityListeners || !listeners?.length) return;
+
+        // Filtered here by callback, the drawer's own remove() also drops
+        // every other listener registered on the same square
+        BoardDrawer.customActivityListeners = BoardDrawer.customActivityListeners
+            .filter(x => !listeners.includes(x.cb));
+
+        this.OmniChessInstance.pV[p].activeSquareListeners = [];
     }
 
     removeMarkings(profile, reason) {

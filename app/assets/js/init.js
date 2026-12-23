@@ -136,6 +136,7 @@ function startCommLink() {
             'setValue': USERSCRIPT.setValue,
             'deleteValue': USERSCRIPT.deleteValue,
             'listValues': USERSCRIPT.listValues,
+            'addValueChangeListener': USERSCRIPT.addValueChangeListener,
         }
     });
 
@@ -169,7 +170,16 @@ async function attemptStarting() {
 
         displayNoUserscriptNotification(true);
 
-        initializeDatabase();
+        try {
+            await initializeDatabase();
+        } catch(e) {
+            // Clear the flag so that the polling loop retries instead of leaving the app half initialized
+            console.error('Database initialization failed, will retry:', e);
+            started = false;
+
+            return;
+        }
+
         initGUI();
         processUrlParams();
         startCommLink();
@@ -185,4 +195,4 @@ await attemptStarting();
 const userscriptSearchInterval = SET_INTERVAL_ASYNC(async () => {
     if(!started) await attemptStarting();
     else userscriptSearchInterval.stop();
-}, 1);
+}, 250);

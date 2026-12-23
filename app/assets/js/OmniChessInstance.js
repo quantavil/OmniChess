@@ -91,6 +91,8 @@ export default class OmniChessInstance {
         this.kingMoved = '';
 
         this.engines = [];
+        this.pendingEngineLoads = new Set(); // engines still in their load handshake
+        this.boardResizeObserver = null;
         this.activeEnginesAmount = 0;
         this.variantNotSupportedByEngineAmount = 0;
         this.freezeEngineKilling = {};
@@ -167,6 +169,7 @@ export default class OmniChessInstance {
                 'setValue': USERSCRIPT.setValue,
                 'deleteValue': USERSCRIPT.deleteValue,
                 'listValues': USERSCRIPT.listValues,
+                'addValueChangeListener': USERSCRIPT.addValueChangeListener,
             }
         });
 
@@ -260,6 +263,8 @@ export default class OmniChessInstance {
     async createAndLoadSpecificEngine(profileName) {
         this.currentFen = await USERSCRIPT.instanceVars.fen.get(this.instanceID);
 
+        if(this.instanceClosed) return;
+
         const engineIndex = this.engines.findIndex(e => e.profileName === profileName);
 
         if(engineIndex !== -1) this.killEngine(profileName);
@@ -276,7 +281,7 @@ export default class OmniChessInstance {
 
         if(profileName) {
             setTimeout(() => {
-                this.pV[profileName].pendingCalculations.forEach(x => x.finished = true);
+                this.pV[profileName]?.pendingCalculations.forEach(x => x.finished = true);
             }, 25);
         }
     }
@@ -312,9 +317,6 @@ export default class OmniChessInstance {
             case 'updateBoardOrientation':
                 this.Interface.updateBoardOrientation(packet.data);
                 return true;
-            case 'reloadChessEngine':
-                reloadChessEngine();
-                return true;
             case 'updateBoardFen':
                 this.Interface.updateBoardFen(packet.data);
                 return true;
@@ -342,7 +344,7 @@ export default class OmniChessInstance {
         //console.log(userscriptDbKey, profileName);
         const { name, defaultValue } = getDynamicOption(userscriptDbKey, profileName) ?? {};
 
-        if(name === undefined || defaultValue === undefined) return false;
+        if(name === undefined || defaultValue === undefined || !this.pV[profileName]) return false;
 
         const isNotForThisEngine = !userscriptDbKey.startsWith(dbPrefix);
         const isDefaultValue = VAR_TO_CORRECT_TYPE(optionValue) === VAR_TO_CORRECT_TYPE(defaultValue);
@@ -378,6 +380,9 @@ export default class OmniChessInstance {
 
             const isMaiaEngine = engineType.includes('maia');
             const engineEnemyElo = await this.getConfigValue(this.configKeys.engineEnemyElo, profile);
+
+            // The engine may have been closed while the settings were being read
+            if(!this.pV[profile]) return;
             const maiaEloRanges = {
                 maia3: [600, 2600]
             };
@@ -460,7 +465,7 @@ export default class OmniChessInstance {
     }
 
     setEngineMultiPV(amount, profile) {
-        if(typeof amount === 'number') {
+        if(typeof amount === 'number' && this.pV[profile]) {
             this.pV[profile].multiPV = amount;
             this.sendMsgToEngine(`setoption name MultiPV value ${amount}`, profile);
         }
@@ -519,11 +524,11 @@ export default class OmniChessInstance {
 
         this.sendMsgToEngine(`setoption name UCI_Chess960 value ${bool}`, profile);
 
-        this.pV[profile].useChess960 = bool;
+        if(this.pV[profile]) this.pV[profile].useChess960 = bool;
     }
 
     async setEngineVariant(variant, profile) {
-        if(typeof variant === 'string') {
+        if(typeof variant === 'string' && this.pV[profile]) {
             this.sendMsgToEngine(`setoption name UCI_Variant value ${variant}`, profile);
 
             this.pV[profile].chessVariant = FORMAT_VARIANT(variant);
@@ -930,20 +935,40 @@ export default class OmniChessInstance {
         }
     }
 
+    // Disposes of the workers and pollers of engines which have not finished loading,
+    // they are not in this.engines yet. Without a profile name all of them are disposed of.
+    abandonEngineLoads(profileName) {
+        let didAbandon = false;
+
+        this.pendingEngineLoads.forEach(load => {
+            if(profileName !== undefined && load.profileName !== profileName) return;
+
+            clearInterval(load.intervalId);
+            load.worker.terminate();
+            this.pendingEngineLoads.delete(load);
+            didAbandon = true;
+        });
+
+        return didAbandon;
+    }
+
     killEngine(i) {
         if(this.debugLogsEnabled) console.warn('Killing engine', i);
 
         if(typeof i === 'string') {
             if(this.freezeEngineKilling?.[i]) return;
 
+            const didAbandonLoad = this.abandonEngineLoads(i);
             const engineIndex = this.engines.findIndex(obj => obj.profileName === i);
-            
+
             if(engineIndex !== -1) {
                 this.engines[engineIndex].worker?.terminate();
                 delete this.engines?.[engineIndex];
 
                 this.engines.splice(engineIndex, 1);
+            }
 
+            if(engineIndex !== -1 || didAbandonLoad) {
                 if(this.pV[i]) {
                     this.Interface.removeMarkings(i, 'Killing engine');
                 }
@@ -952,7 +977,7 @@ export default class OmniChessInstance {
             }
         } else if(typeof i === 'number') {
             if(i >= 0 && i < this.engines.length) {
-                const profileName = this.engines[i].profile;
+                const profileName = this.engines[i].profileName;
 
                 this.engines[i].worker?.terminate();
                 delete this.engines[i].worker;
@@ -1002,6 +1027,14 @@ export default class OmniChessInstance {
         }
 
         this?.killEngines();
+        this.abandonEngineLoads();
+
+        this.boardResizeObserver?.disconnect();
+        this.boardResizeObserver = null;
+
+        // Releases the listeners chessground binds on the document and window
+        this.chessground?.destroy?.();
+        this.chessground = null;
 
         this?.CommLink?.kill();
 

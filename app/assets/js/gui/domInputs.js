@@ -2,6 +2,12 @@ import { saveSetting, removeSetting } from './settings.js';
 import { runSettingChangeObserver } from './settingChangeObserver.js';
 import { doesDropdownItemExist } from './domDropdown.js';
 
+export function clampToRange(value, min, max) {
+    const clamped = Math.max(min, Math.min(max, value));
+
+    return Number.isNaN(clamped) ? min : clamped;
+}
+
 export function setInputValue(elem, val, min, max) {
     const isCheckbox = elem.type === 'checkbox';
 
@@ -23,7 +29,8 @@ export function setInputValue(elem, val, min, max) {
                     elem.classList.remove(selectedItemKey);
             });
         } else {
-            if(min && max) val = Math.max(min, Math.min(max, val)) || min;
+            // 0 is a valid value and a valid limit
+            if(min != null && max != null) val = clampToRange(val, min, max);
         }
 
         elem.value = VAR_TO_CORRECT_TYPE(val);
@@ -75,7 +82,7 @@ export function initializeSettingInputElem(elem, skipDefaultValueSet) {
 
     elem.onchange = e => {
         if(isRange && elem.dataset?.between) {
-            e.target.value = Math.max(min, Math.min(max, e.target.value)) || min;
+            e.target.value = clampToRange(e.target.value, min, max);
         }
 
         if(e.target.value || e.target.checked || e.target.value === '') {

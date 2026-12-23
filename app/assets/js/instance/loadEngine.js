@@ -2,6 +2,9 @@ import { setProfileBubbleStatus } from '../gui/profiles.js';
 
 export default async function loadEngine(profileName, engineName, attempt = 0) {
     const profileObj = await GET_PROFILE(profileName);
+
+    if(this.instanceClosed) return;
+
     const profileChessEngine = engineName || profileObj.config.chessEngine;
     const isReload = attempt > 0;
     let alreadyRestarted = false;
@@ -28,8 +31,24 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         }
     };
 
+    // Engines which finish loading later are tracked so that their worker and
+    // poller can be disposed of when loading fails or the engine is closed
+    const trackLoad = (worker, poll) => {
+        const load = { worker, profileName, 'intervalId': poll ? setInterval(poll, 100) : null };
+
+        this.pendingEngineLoads.add(load);
+
+        return () => {
+            clearInterval(load.intervalId);
+            this.pendingEngineLoads.delete(load);
+        };
+    };
+
     function restartEngine(name, e) {
+        this.abandonEngineLoads(profileName);
+
         if(alreadyRestarted) return;
+        alreadyRestarted = true;
 
         setProfileBubbleStatus('warning', profileName, `Restarting the instance due to the error: ${e?.message}`);
         console.error(`Restarting the instance "${name}" due to the error:`, e);
@@ -42,7 +61,9 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         const fen = currentFen || this.variantStartPosFen;
 
         await this.engineStartNewGame(variant, profileName);
-        await WAIT_UNTIL_VAR(() => this.instanceReady);
+        await WAIT_UNTIL_VAR(() => this.instanceReady || this.instanceClosed);
+
+        if(this.instanceClosed) return;
 
         this.calculateBestMoves(fen, { 'skipValidityChecks': true, 'specificProfileName': profileName });
     }
@@ -73,9 +94,13 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         const stockfish = new Worker(`../app/assets/engines/fairy-stockfish-nnue.wasm/stockfishWorker.js`);
         let stockfish_loaded = false;
 
+        const finishLoad = trackLoad(stockfish, () => stockfish.postMessage({ method: 'omnichess_check_loaded' }));
+
         stockfish.onmessage = async e => {
             if(e.data === true) {
+                if(stockfish_loaded) return;
                 stockfish_loaded = true;
+                finishLoad();
 
                 this.engines.push({
                     'type': profileChessEngine,
@@ -91,15 +116,6 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
             }
         };
 
-        const waitStockfish = setInterval(() => {
-            if(stockfish_loaded) {
-                clearInterval(waitStockfish);
-                return;
-            }
-
-            stockfish.postMessage({ method: 'omnichess_check_loaded' });
-        }, 100);
-
         stockfish.onerror = e => {
             restartEngine.bind(this)('fairy-stockfish-nnue-wasm', e);
         };
@@ -109,9 +125,13 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         const stockfish = new Worker(`../app/assets/engines/lila-stockfish/${workerName}.js`, { type: 'module' });
         let stockfish_loaded = false;
 
+        const finishLoad = trackLoad(stockfish, () => stockfish.postMessage({ method: 'omnichess_check_loaded' }));
+
         stockfish.onmessage = async e => {
             if(e.data === true) {
+                if(stockfish_loaded) return;
                 stockfish_loaded = true;
+                finishLoad();
 
                 this.engines.push({
                     'type': profileChessEngine,
@@ -127,15 +147,6 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
             }
         };
 
-        const waitStockfish = setInterval(() => {
-            if(stockfish_loaded) {
-                clearInterval(waitStockfish);
-                return;
-            }
-
-            stockfish.postMessage({ method: 'omnichess_check_loaded' });
-        }, 100);
-
         stockfish.onerror = e => {
             restartEngine.bind(this)(engineName, e);
         };
@@ -145,9 +156,12 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         const lc0 = new Worker('../app/assets/engines/zerofish/zerofishWorker.js', { type: 'module' });
         let lc0_loaded = false;
 
+        const finishLoad = trackLoad(lc0, () => lc0.postMessage({ method: 'omnichess_check_loaded' }));
+
         lc0.onmessage = async e => {
             if(e.data === true && !lc0_loaded) {
                 lc0_loaded = true;
+                finishLoad();
 
                 this.engines.push({
                     'type': profileChessEngine,
@@ -165,15 +179,6 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
             }
         };
 
-        const waitLc0 = setInterval(() => {
-            if(lc0_loaded) {
-                clearInterval(waitLc0);
-                return;
-            }
-
-            lc0.postMessage({ method: 'omnichess_check_loaded' });
-        }, 100);
-
         lc0.onerror = e => {
             restartEngine.bind(this)('lc0', e);
         };
@@ -183,9 +188,13 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         const Fusion = new Worker('../app/assets/engines/Fusion/fusionWorker.js', { type: 'module' });
         let fusion_loaded = false;
 
+        const finishLoad = trackLoad(Fusion, () => Fusion.postMessage({ method: 'omnichess_check_loaded' }));
+
         Fusion.onmessage = async e => {
             if(e.data === true) {
+                if(fusion_loaded) return;
                 fusion_loaded = true;
+                finishLoad();
 
                 this.engines.push({
                     'type': profileChessEngine,
@@ -200,15 +209,6 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
                 processEngineMessage(e.data);
             }
         };
-
-        const waitFusion = setInterval(() => {
-            if(fusion_loaded) {
-                clearInterval(waitFusion);
-                return;
-            }
-
-            Fusion.postMessage({ method: 'omnichess_check_loaded' });
-        }, 100);
 
         Fusion.onerror = e => {
             restartEngine.bind(this)('omnichess-fusion', e);
@@ -236,9 +236,13 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         const maia = new Worker('../app/assets/engines/Maia3/omnichessWorker.js', { type: 'module' });
         let maia_loaded = false;
 
+        const finishLoad = trackLoad(maia);
+
         maia.onmessage = async e => {
             if(e.data === true) {
+                if(maia_loaded) return;
                 maia_loaded = true;
+                finishLoad();
 
                 this.engines.push({
                     'type': profileChessEngine,
@@ -259,10 +263,17 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         };
     }
 
+    // Dispose of an earlier load of this profile which has not finished yet
+    this.abandonEngineLoads(profileName);
+
     // When using loadStockfish(folderName, fileName), make sure the folder name
     // is exactly the same as the switch case string, since otherwise reloading wont work
     // "Maia 3" is the default
     switch(profileChessEngine) {
+        case 'stockfish-19-lite-single':
+            loadStockfish.bind(this)('stockfish-19-lite-single');
+            break;
+
         case 'stockfish-18-single':
             loadStockfish.bind(this)('stockfish-18-single');
             break;

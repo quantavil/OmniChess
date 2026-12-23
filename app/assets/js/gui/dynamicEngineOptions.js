@@ -31,20 +31,24 @@ export function onDynamicOptionsReady(profileName, timeout = 5000) {
         dynamicOptionsWaiters[profileName] = [];
 
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-            dynamicOptionsWaiters[profileName] = dynamicOptionsWaiters[profileName]
-                .filter(w => w.resolve !== resolve);
+        let timer;
 
-            reject(new Error(`Timeout waiting for profile "${profileName}", did not receive UCI options from engine!`));
-        }, timeout);
-
-        dynamicOptionsWaiters[profileName].push({
+        const waiter = {
             resolve: () => {
                 clearTimeout(timer);
                 resolve();
             },
             reject
-        });
+        };
+
+        timer = setTimeout(() => {
+            dynamicOptionsWaiters[profileName] = dynamicOptionsWaiters[profileName]
+                ?.filter(w => w !== waiter);
+
+            reject(new Error(`Timeout waiting for profile "${profileName}", did not receive UCI options from engine!`));
+        }, timeout);
+
+        dynamicOptionsWaiters[profileName].push(waiter);
     });
 }
 
@@ -93,7 +97,19 @@ export function ensureOneDynamicEngineSettingVisible(engineId) {
 }
 
 export async function fillDynamicEngineOptionContainer(uciMsg, profileName) {
-    let { name, type, def, min, max, vars } = PARSE_UCI_OPTION(uciMsg);
+    // PARSE_UCI_OPTION returns null for a line without a type and throws on over-long ones
+    let parsedOption = null;
+
+    try {
+        parsedOption = PARSE_UCI_OPTION(uciMsg);
+    } catch(e) {
+        console.warn('Skipping unparsable UCI option:', uciMsg, e?.message);
+    }
+
+    if(!parsedOption?.name) return;
+
+    const { type, def, min, max, vars } = parsedOption;
+    const name = String(parsedOption.name);
     const currentEngineId = await GET_ACTIVE_ENGINE_NAME(profileName);
     const dbKey = getDynamicEngineDbKeyPrefix(currentEngineId) + name.replaceAll(' ', '-');
 
@@ -166,7 +182,7 @@ export async function fillDynamicEngineOptionContainer(uciMsg, profileName) {
 
                 input.dataset.spin = true;
 
-                if(min && max) {
+                if(min != null && max != null) {
                     input.dataset.between = `${min}-${max}`;
                     title.innerText = title.innerText + ` (${min} - ${max})`;
                 }
@@ -204,8 +220,9 @@ export async function fillDynamicEngineOptionContainer(uciMsg, profileName) {
                 dropdownContainer.appendChild(dropdownIcon);
                 dropdownContainer.appendChild(dropdownListContainer);
 
-                vars.forEach(v => {
-                    dropdownListContainer.appendChild(createDropdownItem(v.replaceAll(' ', '')));
+                // A combo option without "var" tokens has no vars
+                (vars ?? []).forEach(v => {
+                    dropdownListContainer.appendChild(createDropdownItem(String(v).replaceAll(' ', '')));
                 });
 
                 container.classList.add('dropdown-input');

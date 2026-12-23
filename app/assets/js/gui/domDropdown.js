@@ -1,5 +1,10 @@
 export function doesDropdownItemExist(dropdownInputElem, itemValue) {
-    return dropdownInputElem.parentElement.querySelector(`*[data-value="${itemValue}"`) ? true : false;
+    // itemValue can be anything the user typed, quotes would break an unescaped selector
+    const escapedValue = CSS.escape(String(itemValue));
+
+    if(!escapedValue) return false;
+
+    return dropdownInputElem.parentElement.querySelector(`*[data-value=${escapedValue}]`) ? true : false;
 }
 
 export function addDropdownItem(dropdownElem, itemValue, itemText) {

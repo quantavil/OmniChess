@@ -12,8 +12,9 @@ const pipBoardConfig = [0, pipHeaderHeight, pipBoardSize];
 
 let pipCanvas = null;
 let pipLastPipEval = null;
-let pipLastPipFromTo = [null, null];
+let pipLastBoardKey = null;
 let pipLastPipBoardBitmaps = [null, null];
+const PIP_CONTEXT_QUEUE_LIMIT = 30;
 let pipContextQueue = [];
 let pipProcessingBestMove = false;
 let pipRefreshTimeout = null;
@@ -38,19 +39,24 @@ window.REFRESH_PIP_DISPLAY = () => {
     refreshPipView(true);
 };
 
-async function renderPipBoards(from, to) {
-    const isNewSuggestion = pipLastPipFromTo[0] !== from && pipLastPipFromTo[1] !== to;
+async function renderPipBoards(moveObjects) {
+    const cgElem = document.querySelector(`.chessground-x[data-is-latest-updated="true"]`);
 
-    if(isNewSuggestion) {
-        const cgElem = document.querySelector(`.chessground-x[data-is-latest-updated="true"]`);
+    if(!cgElem) return;
 
-        if(!cgElem) return;
+    // Only snapshot again when the position or one of the suggested moves changed
+    const fen = cgElem.closest('.omnichess-instance')?.querySelector('.instance-fen')?.textContent;
+    const boardKey = [fen, ...(moveObjects || []).flatMap(x => [...x.player, ...(x.opponent || [])])].join();
+
+    if(boardKey !== pipLastBoardKey || !pipLastPipBoardBitmaps[0]) {
         
         const canvas = await snapdom.toCanvas(cgElem, { fast: true });
         const bitmap = await createImageBitmap(canvas);
         
         const instanceId = cgElem.parentElement.parentElement?.dataset?.instanceId;
         const boardDrawerSvg = document.querySelector(`#board-drawings svg[data-instance-id="${instanceId}"]`);
+
+        if(!boardDrawerSvg) return;
 
         const svg = boardDrawerSvg.cloneNode(true);
         svg.style.position = 'unset';
@@ -67,6 +73,7 @@ async function renderPipBoards(from, to) {
         container.remove();
 
         pipLastPipBoardBitmaps = [bitmap, bitmap2];
+        pipLastBoardKey = boardKey;
     }
 }
 
@@ -113,8 +120,9 @@ async function refreshPipView() {
     let engineEvaluation = pipData?.eval;
     let progress = 0;
 
-    if(!engineEvaluation && pipLastPipEval === null) engineEvaluation = 0.5;
-    else if(engineEvaluation) pipLastPipEval = engineEvaluation;
+    // 0 is a real evaluation (a lost position), only fall back when there is none
+    if(engineEvaluation == null) engineEvaluation = pipLastPipEval ?? 0.5;
+    else pipLastPipEval = engineEvaluation;
     
     if((pipData.goalDepth && pipData.goalDepth < 100) || (pipData.depth === null)) {
         const depth = pipData.depth || pipData.goalDepth
@@ -141,7 +149,7 @@ async function refreshPipView() {
     }
 
     const isBoard = pipBoardInput.checked;
-    if(isBoard && bestMove) await renderPipBoards();
+    if(isBoard && bestMove) await renderPipBoards(pipData.moveObjects);
 
     const headerWidth = pipCanvas.width - pipEvalBarWidth;
     const noInstancesText = FULL_TRANS_OBJ?.domTranslations?.['#no-instances-title'];
@@ -282,7 +290,9 @@ async function refreshPipView() {
 
     pipContextQueue.unshift(ctxQueue);
 
-    if(from && to) pipLastPipFromTo = [from, to];
+    // The queue is only emptied when a best move arrives, which a long search can delay
+    if(pipContextQueue.length > PIP_CONTEXT_QUEUE_LIMIT)
+        pipContextQueue.length = PIP_CONTEXT_QUEUE_LIMIT;
 
     updatePipContext();
 }

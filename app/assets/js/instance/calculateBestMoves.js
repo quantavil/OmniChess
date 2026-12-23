@@ -1,6 +1,13 @@
 import { setProfileBubbleStatus } from '../gui/profiles.js';
 import { updatePipData } from '../gui/pip.js';
 import { incrementUserUsageStat } from '../gui/stats.js';
+import { buildSearchCommand } from './searchCommand.js';
+import { buildPositionCommand } from './positionCommand.js';
+
+// Variant names which use orthodox chess rules, engines may crash on illegal positions in these
+const STANDARD_VARIANTS = ['chess', 'chess960', 'standard', 'normal', 'fischerandom'];
+// Extra time before an external engine which ignores "go movetime" is told to stop
+const EXTERNAL_MOVETIME_GRACE_MS = 1000;
 
 // This function is called every time a seemingly valid new board position is detected on the chess site DOM.
 // The userscript tries to filter out as many weird position changes as possible, but sometimes it can miss some.
@@ -20,6 +27,8 @@ export default async function calculateBestMoves(currentFen, config = {}) {
 
     profiles.filter(p => shouldCalculate(p)).forEach(async profile => {
         const profileName = profile.name;
+        // GET_PROFILES() returns every configured profile, pV only holds loaded engines
+        if(!this.pV[profileName]) return;
         if(!currentFen && this.pV[profileName].lastFen) currentFen = this.pV[profileName].lastFen;
 
         const onlyCalculateOwnTurn = await this.getConfigValue(this.configKeys.onlyCalculateOwnTurn, profileName);
@@ -40,6 +49,8 @@ export default async function calculateBestMoves(currentFen, config = {}) {
         if (enableAdaptiveDepth) {
             const adaptiveDepthMin = Number(await this.getConfigValue(this.configKeys.adaptiveDepthMin, profileName) ?? 6);
             const adaptiveDepthMax = Number(await this.getConfigValue(this.configKeys.adaptiveDepthMax, profileName) ?? 14);
+
+            if(!this.pV[profileName]) return;
 
             let lastCp = this.pV[profileName].lastCp;
             let lastMate = this.pV[profileName].lastMate;
@@ -66,19 +77,25 @@ export default async function calculateBestMoves(currentFen, config = {}) {
         }
 
         const reverseSide = await this.getConfigValue(this.configKeys.reverseSide, profileName);
-        const isAttackingPlayerColor = reverseSide
-            ? playerColor.toLowerCase() === 'w' ? 'b' : 'w'
-            : playerColor;
-        const previousFen = this.pV[profileName].lastFen;
+        const engineConfigName = await this.getEngineName(profileName);
+        const movetime = await this.getConfigValue(this.configKeys.maxMovetime, profileName);
 
-        // Do not calculate when player is attacking king, this makes some engines crash!
-        if(IS_PLAYER_ATTACKING_KING(currentFen, isAttackingPlayerColor)) return;
+        // The engine may have been closed while the settings were being read
+        if(!this.pV[profileName]) return;
 
         let reversedFen = null;
         let specificMoves = '';
 
         if(reverseSide && !specificMovesObj) reversedFen = REVERSE_FEN_TURN(currentFen);
         if(specificMovesObj?.isOpponent) reversedFen = REVERSE_FEN_TURN(currentFen);
+
+        const analyzedFen = reversedFen || currentFen;
+        const variant = this.pV[profileName].chessVariant;
+        const isCustomVariant = !!variant && !STANDARD_VARIANTS.includes(variant);
+
+        // Do not calculate when the side to be analyzed is already attacking the king, this makes
+        // some engines crash! Some variants have such positions legally though.
+        if(!isCustomVariant && IS_PLAYER_ATTACKING_KING(analyzedFen, analyzedFen.split(' ')[1])) return;
 
         this.pV[profileName].lastCalculatedFen = currentFen;
         this.pV[profileName].lastFen = currentFen;
@@ -88,54 +105,52 @@ export default async function calculateBestMoves(currentFen, config = {}) {
 
         this.renderMetric(currentFen, profileName);
     
-        this.sendMsgToEngine(`position fen ${reversedFen || currentFen}`, profileName);
+        const isExternalEngine = !!IS_EXTERNAL_ENGINE_SETTING_ACTIVE?.[profileName];
+        const canUseHistory = isExternalEngine && !isCustomVariant
+            && variant !== 'chess960' && !this.pV[profileName].useChess960;
+
+        this.sendMsgToEngine(canUseHistory
+            ? buildPositionCommand(analyzedFen, this.moveHistory)
+            : `position fen ${analyzedFen}`, profileName);
 
         if(specificMovesObj?.moves)
             specificMoves = ' searchmoves ' + specificMovesObj.moves.join(' ');
 
-        // Should not actually go infinite depth, read commenting below.
-        // This is just a backup. It's not terrible to go infinite depth but problematic.
-        let searchCommandStr = 'go infinite' + specificMoves;
+        let searchCommandStr;
 
         const rawEngineName = this.getEngineOmniChessObj(profileName)?.type;
         const engineName = GET_HUMAN_READABLE_ENGINE_NAME(rawEngineName);
 
-        switch(await this.getEngineName(profileName)) {
-            case 'omnichess-fusion':
-                const calcDepth = this.pV[profileName].searchDepth || 100;
+        // Fusion's history command is only understood by the built-in engine
+        if(engineConfigName === 'omnichess-fusion' && !isExternalEngine) {
+            const calcDepth = this.pV[profileName].searchDepth || 100;
 
-                const moveHistory = this.moveHistory
-                    .slice(0, -1); // remove latest the move we are calculating right now
-                const historyString = GENERATE_HISTORY_STR(moveHistory, playerColor);
+            const moveHistory = this.moveHistory
+                .slice(0, -1); // remove latest the move we are calculating right now
+            const historyString = GENERATE_HISTORY_STR(moveHistory, playerColor);
 
-                searchCommandStr = `go depth ${calcDepth}${specificMoves} history ${historyString}`;
+            searchCommandStr = `go depth ${calcDepth}${specificMoves} history ${historyString}`;
 
-                updatePipData({ 'goalDepth': calcDepth, engineName });
-                
-                break;
+            updatePipData({ 'goalDepth': calcDepth, engineName });
+        } else {
+            // The search is "infinite" if the searchDepth is null. The engine's max depth seems to be 245 on 'go infinite',
+            // but if it reaches that max depth on 'go infinite' it does not give 'bestmove'. OmniChess expects a bestmove, so that is no good.
+            // That is why we limit the infinite search depth ourselves.
+            const { command, goalDepth, goalNodes } = buildSearchCommand({
+                'nodes': this.pV[profileName].engineNodes,
+                'depth': this.pV[profileName].searchDepth || 100,
+                movetime,
+                'externalEngine': isExternalEngine,
+                specificMoves
+            });
 
-            default:
-                // The search is "infinite" if the searchDepth is null. The engine's max depth seems to be 245 on 'go infinite',
-                // but if it reaches that max depth on 'go infinite' it does not give 'bestmove'. OmniChess expects a bestmove, so that is no good.
-                // That is why we limit the infinite search depth ourselves.
-                const depth = this.pV[profileName].searchDepth || 100;
-                const nodes = this.pV[profileName].engineNodes;
+            searchCommandStr = command;
 
-                if(nodes > 0) {
-                    searchCommandStr = `go nodes ${nodes}${specificMoves}`;
-                    updatePipData({ 'goalNodes': nodes, engineName });
-                } else {
-                    searchCommandStr = `go depth ${depth}${specificMoves}`;
-                    updatePipData({ 'goalDepth': depth, engineName });
-                }
-
-                break;
+            updatePipData({ goalDepth, goalNodes, engineName });
         }
 
         this.sendMsgToEngine(searchCommandStr, profileName);
         incrementUserUsageStat('engineCalculations');
-
-        const movetime = await this.getConfigValue(this.configKeys.maxMovetime, profileName);
 
         updatePipData({ 'startTime': Date.now(), movetime, engineName });
 
@@ -145,6 +160,10 @@ export default async function calculateBestMoves(currentFen, config = {}) {
 
         if(typeof movetime === 'number' && movetime !== 0) {
             const startFen = this.currentFen;
+            const stopDelay = movetime + (isExternalEngine ? EXTERNAL_MOVETIME_GRACE_MS : 1);
+
+            // A timeout left over from a finished search must not cut this one short
+            clearTimeout(this.pV[profileName].currentMovetimeTimeout);
 
             this.pV[profileName].currentMovetimeTimeout = setTimeout(() => {
                 const isFenStillSame = startFen === this.currentFen;
@@ -154,7 +173,7 @@ export default async function calculateBestMoves(currentFen, config = {}) {
                 if(noStartFenOrFenSame && isEngineCalculating)
                     this.engineStopCalculating(profileName, 'Max movetime!');
                 
-            }, movetime + 1);
+            }, stopDelay);
         }
     });
 }
