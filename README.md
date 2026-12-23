@@ -61,7 +61,7 @@ flowchart LR
    Add [Violentmonkey](https://violentmonkey.github.io/) or [Tampermonkey](https://www.tampermonkey.net/) to your web browser.
    * *Note:* If using Tampermonkey v5.3+ on Chromium, you must enable Developer Mode in your browser settings.
 2. **Install the Userscript:**
-   Install the userscript from [GreasyFork](https://greasyfork.org/en/scripts/583158).
+   Install the userscript from [GreasyFork](https://greasyfork.org/en/scripts/586665-omnichess).
 3. **Launch the Engine GUI:**
    Open the hosted [OmniChess GUI](https://quantavil.github.io/OmniChess/app/) in your browser.
 4. **Start Playing:**
