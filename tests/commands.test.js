@@ -85,7 +85,7 @@ test('does not grant a castling right which the current position denies', () => 
     expect(buildPositionCommand(current, [history[0], history[1], { fen: current }])).toBe(`position fen ${current}`);
 });
 
-test('falls back when the command would be too long', () => {
+test('keeps only the newest moves when the command would be too long', () => {
     const moves = [];
     for(let i = 0; i < 450; i++) moves.push('g1f3', 'g8f6', 'f3g1', 'f6g8');
 
@@ -95,23 +95,22 @@ test('falls back when the command would be too long', () => {
 
     const command = buildPositionCommand(history.at(-1).fen, history);
 
-    expect(command).toBe(`position fen ${history.at(-1).fen}`);
-
-    const short = history.slice(0, 1001);
-    const shortCommand = buildPositionCommand(short.at(-1).fen, short);
-
-    expect(shortCommand).toContain(' moves ');
-    expect(shortCommand.length).toBeLessThan(MAX_POSITION_COMMAND_LENGTH);
+    expect(MAX_POSITION_COMMAND_LENGTH).toBe(512);
+    expect(command).toContain(' moves ');
+    expect(command.length).toBeLessThanOrEqual(512);
+    // the newest move is kept
+    expect(command.endsWith(' f6g8')).toBe(true);
 });
 
 test('search command', () => {
     const base = { nodes: 5000, depth: 18, movetime: 2500, specificMoves: ' searchmoves e2e4' };
 
     expect(buildSearchCommand({ ...base, externalEngine: true }))
-        .toEqual({ command: 'go movetime 2500 searchmoves e2e4', goalDepth: null, goalNodes: null });
+        .toEqual({ command: 'go nodes 5000 movetime 2500 searchmoves e2e4', goalDepth: null, goalNodes: 5000 });
     expect(buildSearchCommand({ ...base, externalEngine: false }).command).toBe('go nodes 5000 searchmoves e2e4');
     expect(buildSearchCommand({ nodes: 0, depth: 18, movetime: 0, externalEngine: true }).command).toBe('go depth 18');
     expect(buildSearchCommand({ nodes: null, depth: 18, movetime: null, externalEngine: true }).command).toBe('go depth 18');
+    expect(buildSearchCommand({ nodes: 0, depth: 18, movetime: 900, externalEngine: true }).command).toBe('go depth 18 movetime 900');
 });
 
 test('does not invent an en passant capture without the double push before it', () => {

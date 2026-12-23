@@ -910,7 +910,8 @@ function createGameStateTracker() {
       return { state: seed(basic, context), isNewGame: true, isStart };
     const colorsCame = new Set(diffs.map((d) => colorOf(d.after)).filter(Boolean));
     const onlyRemovals = !colorsCame.size && diffs.length > 1;
-    const heuristic = colorsCame.size === 1 ? opposite([...colorsCame][0]) : onlyRemovals ? opposite(state.turn) : null;
+    const bothMoved = onlyRemovals && !context.atomic && new Set(diffs.map((d) => colorOf(d.before))).size === 2;
+    const heuristic = colorsCame.size === 1 ? opposite([...colorsCame][0]) : onlyRemovals ? bothMoved ? state.turn : opposite(state.turn) : null;
     const pawns = (board) => board.flat().filter((x) => x.toLowerCase() === "p").length;
     const pawnsChanged = pawns(prev) !== pawns(next) || diffs.some((d) => d.before.toLowerCase() === "p" || d.after.toLowerCase() === "p");
     return {
@@ -981,12 +982,15 @@ function getVariantRules() {
   const variant = getChessVariant() || "";
   return {
     chess960: Boolean(getConfigValue(configKeys.useChess960)) || /960|fischerandom/i.test(variant),
-    noCastling: /antichess|racingkings|nocastl|giveaway|suicide/i.test(variant)
+    noCastling: /antichess|racingkings|nocastl|giveaway|suicide/i.test(variant),
+    atomic: /atomic/i.test(variant)
   };
 }
 function getTrackerContext(fallbackTurn) {
+  const { chess960, atomic } = getVariantRules();
   return {
-    chess960: getVariantRules().chess960,
+    chess960,
+    atomic,
     siteTurn: getSiteTurn(),
     lastMoveSquares: getLastMoveSquares(),
     fallbackTurn: fallbackTurn || getBoardOrientation()

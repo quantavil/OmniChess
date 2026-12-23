@@ -364,10 +364,13 @@ export function createGameStateTracker() {
 
         // Unexplained change within the same game: keep only what is still certainly true
         const colorsCame = new Set(diffs.map(d => colorOf(d.after)).filter(Boolean));
-        // Pieces that only vanished (atomic explosion) still mean that the side to move has moved
         const onlyRemovals = !colorsCame.size && diffs.length > 1;
+        // Both colours gone outside atomic: two plies at once, such as a premoved recapture
+        const bothMoved = onlyRemovals && !context.atomic
+            && new Set(diffs.map(d => colorOf(d.before))).size === 2;
+        // Otherwise pieces that only vanished (atomic explosion) mean the side to move has moved
         const heuristic = colorsCame.size === 1 ? opposite([...colorsCame][0])
-            : onlyRemovals ? opposite(state.turn) : null;
+            : onlyRemovals ? (bothMoved ? state.turn : opposite(state.turn)) : null;
         const pawns = board => board.flat().filter(x => x.toLowerCase() === 'p').length;
         const pawnsChanged = pawns(prev) !== pawns(next)
             || diffs.some(d => d.before.toLowerCase() === 'p' || d.after.toLowerCase() === 'p');

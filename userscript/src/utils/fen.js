@@ -35,13 +35,17 @@ function getVariantRules() {
 
     return {
         chess960: Boolean(getConfigValue(configKeys.useChess960)) || /960|fischerandom/i.test(variant),
-        noCastling: /antichess|racingkings|nocastl|giveaway|suicide/i.test(variant)
+        noCastling: /antichess|racingkings|nocastl|giveaway|suicide/i.test(variant),
+        atomic: /atomic/i.test(variant)
     };
 }
 
 function getTrackerContext(fallbackTurn) {
+    const { chess960, atomic } = getVariantRules();
+
     return {
-        chess960: getVariantRules().chess960,
+        chess960,
+        atomic,
         siteTurn: getSiteTurn(),
         lastMoveSquares: getLastMoveSquares(),
         fallbackTurn: fallbackTurn || getBoardOrientation()

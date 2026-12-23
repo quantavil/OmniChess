@@ -1,7 +1,7 @@
 import { Chess } from '../../engines/libraries/chessjs/chess.js';
 
-// Commands at or above this length are not sent, the plain FEN is used instead.
-export const MAX_POSITION_COMMAND_LENGTH = 8192;
+// Already installed desktop servers silently drop longer commands, so older moves are left out.
+export const MAX_POSITION_COMMAND_LENGTH = 512;
 
 const fields = fen => fen.trim().split(/\s+/);
 
@@ -96,6 +96,7 @@ export function buildPositionCommand(currentFen, moveHistory) {
 
         let baseFen = currentFen;
         const moves = [];
+        const bases = []; // bases[i] is the position before moves[i]
 
         for(let i = index - 1; i >= 0; i--) {
             const fen = moveHistory[i]?.fen;
@@ -108,10 +109,11 @@ export function buildPositionCommand(currentFen, moveHistory) {
             if(!move) break;
 
             moves.unshift(move);
+            bases.unshift(fen);
             baseFen = fen;
 
             // A UCI move takes at least five characters, no point walking further
-            if(moves.length * 5 >= MAX_POSITION_COMMAND_LENGTH) return fallback;
+            if(moves.length * 5 >= MAX_POSITION_COMMAND_LENGTH) break;
         }
 
         if(!moves.length) return fallback;
@@ -133,9 +135,15 @@ export function buildPositionCommand(currentFen, moveHistory) {
         // The userscript always reports "-", only a specific square has to match
         if(expectedEnPassant !== '-' && expectedEnPassant !== actualEnPassant) return fallback;
 
-        const command = `position fen ${baseFen} moves ${moves.map(x => x.from + x.to + (x.promotion ?? '')).join(' ')}`;
+        const uci = moves.map(x => x.from + x.to + (x.promotion ?? ''));
 
-        return command.length < MAX_POSITION_COMMAND_LENGTH ? command : fallback;
+        for(let start = 0; start < uci.length; start++) {
+            const command = `position fen ${bases[start]} moves ${uci.slice(start).join(' ')}`;
+
+            if(command.length <= MAX_POSITION_COMMAND_LENGTH) return command;
+        }
+
+        return fallback;
     } catch(e) {
         console.warn('Could not verify move history, analyzing the current position only:', e);
 

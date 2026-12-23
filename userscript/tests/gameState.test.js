@@ -74,6 +74,16 @@ describe('side to move, en passant and counters', () => {
         expect(tracker.current.turnSource).toBe('move');
     });
 
+    test('a premoved recapture by the same piece type keeps the side to move', () => {
+        // ...dxe5 and a premoved fxe5 seen at once: e5 holds a white pawn before and after
+        const tracker = createGameStateTracker();
+        const first = tracker.update('4k3/8/3p4/4P3/5P2/8/8/4K3', { fallbackTurn: 'b' }).state;
+        const second = tracker.update('4k3/8/8/4P3/8/8/8/4K3', {}).state;
+
+        expect(first.turn).toBe('b');
+        expect(second.turn).toBe('b');
+    });
+
     test('takeback restores what was known about the earlier position', () => {
         const positions = [
             'r3k3/8/8/8/8/8/8/4K2R',

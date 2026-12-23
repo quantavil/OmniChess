@@ -101,7 +101,7 @@ const history = [{ fen: START }, { fen: AFTER_E4 }];
 test('external engines get movetime and the verified move history', async () => {
     const f = fixture({ external: true, fen: AFTER_E4, moveHistory: history, config: { maxMovetime: 2000 } });
 
-    expect(await f.run()).toEqual([`position fen ${START} moves e2e4`, 'go movetime 2000']);
+    expect(await f.run()).toEqual([`position fen ${START} moves e2e4`, 'go depth 8 movetime 2000']);
 });
 
 test('built-in engines keep the plain FEN and the depth limit', async () => {
