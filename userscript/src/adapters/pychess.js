@@ -3,7 +3,7 @@ import {
     getBoardOrientation,
     getMutationTurn
 } from './index.js';
-import { chessCoordinatesToIndex, getBoardDimensionsFromSize, getElemCoordinatesFromTransform } from '../utils/coordinates.js';
+import { getChessgroundCoordsFromPiece, getBoardDimensionsFromSize } from '../utils/coordinates.js';
 
 addSupportedChessSite('pychess.org', {
     'boardElem': obj => {
@@ -67,13 +67,7 @@ addSupportedChessSite('pychess.org', {
     'pieceElemCoords': obj => {
         const pieceElem = obj.pieceElem;
 
-        const key = pieceElem?.cgKey;
-
-        if(key) {
-            return chessCoordinatesToIndex(key);
-        }
-
-        return getElemCoordinatesFromTransform(pieceElem);
+        return getChessgroundCoordsFromPiece(pieceElem);
     },
 
     'boardDimensions': obj => {

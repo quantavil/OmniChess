@@ -3,7 +3,7 @@ import {
     getBoardOrientation,
     getMutationTurn
 } from './index.js';
-import { chessCoordinatesToIndex, getBoardDimensionsFromSize } from '../utils/coordinates.js';
+import { getChessgroundCoordsFromPiece, getBoardDimensionsFromSize } from '../utils/coordinates.js';
 
 addSupportedChessSite('playstrategy.org', {
     'boardElem': obj => {
@@ -66,11 +66,7 @@ addSupportedChessSite('playstrategy.org', {
     'pieceElemCoords': obj => {
         const pieceElem = obj.pieceElem;
 
-        const key = pieceElem?.cgKey;
-
-        if(key) {
-            return chessCoordinatesToIndex(key);
-        }
+        return getChessgroundCoordsFromPiece(pieceElem);
     },
 
     'boardDimensions': obj => {

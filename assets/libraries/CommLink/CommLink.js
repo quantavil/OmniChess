@@ -1,9 +1,28 @@
 /* CommLink.js
- - Version: 1.0.3
+ - Version: 1.1.0
  - Author: Haka
  - Description: A userscript library for cross-window communication via the userscript storage
  - GitHub: https://github.com/AugmentedWeb/CommLink
  */
+
+/* Wire protocol, shared with userscript/src/core/commLinkHandler.js. Old and new versions of
+   both sides must keep talking to each other, so only additive changes are allowed:
+   - packet: { sender, id, command, data, date, bell } stored as 'commlink-packet-<id>'.
+     The receiver writes `result` back into it, the sender reads and deletes it.
+   - bell: a sender that sets `packet.bell` also writes the bell key after the packet, so that
+     receivers with a value-change listener wake up immediately instead of polling.
+     Peers without it (older versions) never set the flag and are polled for. */
+const COMMLINK_BELL_KEY = 'commlink-bell';
+const COMMLINK_FAST_WINDOW_MS = 500;       // back-to-back polling after real (non keep-alive) traffic
+const COMMLINK_PEER_POLL_MS = 10;          // idle poll while the peer may not ring the bell
+const COMMLINK_BELL_POLL_MS = 100;         // idle safety net while the bell is known to work
+const COMMLINK_LEGACY_PEER_MEMORY_MS = 60000;
+const COMMLINK_STALE_PACKET_MS = 2e4;
+const COMMLINK_CLEANUP_INTERVAL_MS = 1e4;
+const COMMLINK_KEEP_ALIVE_COMMANDS = ['createInstance', 'ping'];
+
+// One value-change listener per listener function, shared by every handler using it
+const commLinkBellHubs = new WeakMap();
 
 class CommLinkHandler {
     constructor(commlinkID, configObj) {
@@ -91,13 +110,102 @@ class CommLinkHandler {
                 alert(`[CommLink] The following userscript grants are missing: ${missingGrants.join(', ')}. CommLink might not work.`);
         }
 
-        this.removeOldPackets();
+        this.receiving = false;
+        this.wakeCallback = null;
+        this.pendingWake = false;
+        this.bellSeen = false;
+        this.lastActivity = 0;
+        this.legacyPeerAt = 0;
+        this.bellPeerAt = 0;
+        this.lastCleanup = Date.now();
+        this.bellSubscribers = null;
+
+        this.subscribeToBell([
+            typeof GM_addValueChangeListener !== 'undefined' ? GM_addValueChangeListener : undefined,
+            this.greasy?.addValueChangeListener,
+            configObj?.functions?.addValueChangeListener
+        ].find(func => typeof func === 'function'));
+
+        this.removeOldPackets().catch(() => {});
     }
 
-    async removeOldPackets() {
-        const packets = await this.getStoredPackets();
+    subscribeToBell(addValueChangeListener) {
+        if(!addValueChangeListener) return;
 
-        packets.filter(packet => Date.now() - packet?.date > 2e4)
+        try {
+            let subscribers = commLinkBellHubs.get(addValueChangeListener);
+
+            if(!subscribers) {
+                subscribers = new Set();
+
+                const result = addValueChangeListener(COMMLINK_BELL_KEY, () => subscribers.forEach(x => x.onBell()));
+
+                result?.catch?.(() => commLinkBellHubs.delete(addValueChangeListener));
+
+                commLinkBellHubs.set(addValueChangeListener, subscribers);
+            }
+
+            subscribers.add(this);
+            this.bellSubscribers = subscribers;
+        } catch(e) { /* polling still works */ }
+    }
+
+    onBell() {
+        this.bellSeen = true;
+        this.pendingWake = true;
+        this.wakeCallback?.();
+    }
+
+    write(key, value) {
+        try { Promise.resolve(this.storage.setValue(key, value)).catch(() => {}); } catch(e) {}
+    }
+
+    getPollDelay() {
+        const now = Date.now();
+
+        if(now - this.lastActivity < COMMLINK_FAST_WINDOW_MS) return this.statusCheckInterval;
+
+        const isLegacyPeer = this.legacyPeerAt > this.bellPeerAt
+            || now - this.legacyPeerAt < COMMLINK_LEGACY_PEER_MEMORY_MS;
+
+        return this.bellSeen && !isLegacyPeer ? COMMLINK_BELL_POLL_MS : COMMLINK_PEER_POLL_MS;
+    }
+
+    sleep(ms) {
+        return new Promise(resolve => {
+            const done = () => {
+                clearTimeout(timer);
+                this.wakeCallback = null;
+                resolve();
+            };
+            const timer = setTimeout(done, ms);
+
+            this.wakeCallback = done;
+        });
+    }
+
+    async receiveLoop() {
+        while(this.receiving) {
+            let delay = 50; // back off on errors, never a hot loop
+
+            try {
+                this.pendingWake = false;
+
+                if(await this.receivePackets()) this.lastActivity = Date.now();
+
+                delay = this.getPollDelay();
+            } catch(e) {}
+
+            if(this.pendingWake) continue;
+
+            await this.sleep(delay);
+        }
+    }
+
+    async removeOldPackets(packets) {
+        packets = packets || await this.getStoredPackets();
+
+        packets.filter(packet => Date.now() - packet.date > COMMLINK_STALE_PACKET_MS)
             .forEach(packet => this.removePacketByID(packet.id));
     }
 
@@ -111,7 +219,8 @@ class CommLinkHandler {
 
                     await new Promise((resolve) => setTimeout(resolve, interval));
                 } catch (e) {
-                    continue;
+                    // Back off, otherwise a failing callback becomes a hot loop
+                    await new Promise((resolve) => setTimeout(resolve, Math.max(interval, 50)));
                 }
             }
         };
@@ -133,16 +242,13 @@ class CommLinkHandler {
 
     async getStoredPackets() {
         const keys = await this.storage.listValues();
-        const storedPackets = [];
-        
-        for(const key of keys) {
-            if(key.includes(this.commlinkValueIndicator)) {
-                const value = await this.storage.getValue(key);
-                storedPackets.push(value);
-            }
-        }
-        
-        return storedPackets;
+        const packets = await Promise.all(
+            keys.filter(key => key.includes(this.commlinkValueIndicator))
+                .map(key => this.storage.getValue(key).catch(() => undefined))
+        );
+
+        // Oldest first, so that e.g. newMatchStarted is handled before the following updateBoardFen
+        return packets.filter(x => x && typeof x === 'object').sort((a, b) => a.date - b.date);
     }
     
     addPacket(packet) {
@@ -157,8 +263,11 @@ class CommLinkHandler {
         return await this.storage.getValue(this.getCommKey(packetID));
     }
 
-    editPacket(newPacket) {
-        this.storage.setValue(this.getCommKey(newPacket.id), newPacket);
+    async editPacket(newPacket) {
+        // The sender may have given up already; do not re-create a packet nobody will delete
+        if(!await this.findPacketByID(newPacket.id)) return;
+
+        this.write(this.getCommKey(newPacket.id), newPacket);
     }
 
     send(platform, cmd, d) {
@@ -174,18 +283,21 @@ class CommLinkHandler {
                 const packetID = this.getUniqueID();
                 const attemptStartDate = Date.now();
 
-                const packet = { sender: platform, id: packetID, command: cmd, data: d, date: attemptStartDate };
+                const packet = { sender: platform, id: packetID, command: cmd, data: d, date: attemptStartDate, bell: true };
 
                 if(!this.silentMode)
                     console.log(`[CommLink Sender] Sending packet! (#${attempts} attempt):`, packet);
 
+                if(!COMMLINK_KEEP_ALIVE_COMMANDS.includes(cmd)) this.lastActivity = Date.now();
+
                 this.addPacket(packet);
+                this.write(COMMLINK_BELL_KEY, `${Date.now()}-${Math.random()}`);
 
                 for(;;) {
                     const poolPacket = await this.findPacketByID(packetID);
                     const packetResult = poolPacket?.result;
 
-                    if(poolPacket && packetResult) {
+                    if(poolPacket && packetResult !== undefined && packetResult !== null) {
                         if(!this.silentMode)
                             console.log(`[CommLink Sender] Got result for a packet (${packetID}):`, packetResult);
 
@@ -200,7 +312,10 @@ class CommLinkHandler {
                         break;
                     }
 
-                    await new Promise(res => setTimeout(res, this.statusCheckInterval));
+                    // Quick replies are picked up quickly, a missing peer is not hammered
+                    const elapsed = Date.now() - attemptStartDate;
+
+                    await new Promise(res => setTimeout(res, Math.min(50, Math.max(this.statusCheckInterval, elapsed / 8))));
                 }
 
                 this.removePacketByID(packetID);
@@ -219,44 +334,61 @@ class CommLinkHandler {
     }
 
     registerListener(sender, commandHandler) {
-        const listener = {
-            sender,
-            commandHandler,
-            intervalObj: this.setIntervalAsync(async () => {
-                await this.receivePackets();
-            }, this.statusCheckInterval),
-        };
-    
-        this.listeners.push(listener);
+        this.listeners.push({ sender, commandHandler });
+
+        // One shared receive loop per handler
+        if(!this.receiving) {
+            this.receiving = true;
+            this.receiveLoop();
+        }
     }
 
+    // Returns true when anything other than keep-alive traffic was handled
     async receivePackets() {
         const packets = await this.getStoredPackets();
+        let wasActive = false;
+
+        if(Date.now() - this.lastCleanup > COMMLINK_CLEANUP_INTERVAL_MS) {
+            this.lastCleanup = Date.now();
+            this.removeOldPackets(packets).catch(() => {});
+        }
 
         for(const packet of packets) {
             for(const listener of this.listeners) {
-                if(packet.sender === listener.sender && !packet.hasOwnProperty('result')) {
-                    try {
-                        const result = await listener.commandHandler(packet);
-                        packet.result = result;
+                if(packet.sender !== listener.sender || packet.hasOwnProperty('result')) continue;
 
-                        this.editPacket(packet);
-                        
-                        if(!this.silentMode) {
-                            if(packet.result == null)
-                                console.log('[CommLink Receiver] Possibly failed to handle packet:', packet);
-                            else
-                                console.log('[CommLink Receiver] Successfully handled a packet:', packet);
-                        }
-                    } catch(error) {
-                        console.error('[CommLink Receiver] Error handling packet:', error);
-                    }
+                if(packet.bell) this.bellPeerAt = Date.now();
+                else this.legacyPeerAt = Date.now();
+
+                let result = null;
+
+                try {
+                    result = await listener.commandHandler(packet);
+                } catch(error) {
+                    console.error('[CommLink Receiver] Error handling packet:', error);
+                }
+
+                // An undefined result is dropped by JSON storage, which would replay the packet forever
+                packet.result = result === undefined ? null : result;
+                await this.editPacket(packet);
+
+                if(!COMMLINK_KEEP_ALIVE_COMMANDS.includes(packet.command)) wasActive = true;
+
+                if(!this.silentMode) {
+                    if(packet.result == null)
+                        console.log('[CommLink Receiver] Possibly failed to handle packet:', packet);
+                    else
+                        console.log('[CommLink Receiver] Successfully handled a packet:', packet);
                 }
             }
         }
-    }    
+
+        return wasActive;
+    }
 
     kill() {
-        this.listeners.forEach(listener => listener.intervalObj.stop());
+        this.receiving = false;
+        this.bellSubscribers?.delete(this);
+        this.wakeCallback?.();
     }
 }

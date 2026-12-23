@@ -1,5 +1,6 @@
 import { state } from '../state.js';
 import { indexToChessCoordinates } from './coordinates.js';
+import { getPlayerColor } from '../adapters/index.js';
 
 export const modListeners = [];
 export const modDrawerListeners = [];
@@ -136,7 +137,7 @@ export function addMovesOnDemandListeners() {
 
             const pieceFen = modLastEnteredSquare.pieceFen;
             const isPieceWhite = pieceFen >= 'A' && pieceFen <= 'Z';
-            const isPlayerPiece = (state.lastBoardOrientation === 'w') === isPieceWhite;
+            const isPlayerPiece = (getPlayerColor() === 'w') === isPieceWhite;
 
             if(!pieceFen) return;
 

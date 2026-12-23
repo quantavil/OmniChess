@@ -237,3 +237,54 @@ export function fenCoordArrToDomCoord(fenCoordArr) {
 
     return centerCoordinates;
 }
+
+// Chessground stores the square on the element as `cgKey`. Firefox content scripts cannot see
+// page-defined properties (Xray wrappers), so fall back to the element's CSS translate.
+export function getChessgroundSquare(pieceElem) {
+    if(!pieceElem) return;
+
+    const key = pieceElem.cgKey || pieceElem.wrappedJSObject?.cgKey;
+
+    if(key) return chessCoordinatesToIndex(key);
+
+    state.cgKeyHidden = true;
+
+    // The piece's parent is the live board; the cached element goes stale on in-page navigation
+    const boardElem = pieceElem.parentElement || state.chessBoardElem;
+    const orientation = state.getBoardOrientation();
+
+    if(!boardElem || !orientation) return;
+
+    const [ranks, files] = state.getBoardDimensions();
+    const squareWidth = boardElem.clientWidth / files;
+    const squareHeight = boardElem.clientHeight / ranks;
+
+    if(!squareWidth || !squareHeight) return;
+
+    const [x, y] = extractElemTransformData(pieceElem);
+    const column = Math.round(x / squareWidth);
+    const row = Math.round(y / squareHeight);
+
+    // Off the grid means the piece is animating or being dragged
+    if(
+        column < 0 || column >= files || row < 0 || row >= ranks
+        || Math.abs(x - column * squareWidth) > Math.max(1, squareWidth * 0.04)
+        || Math.abs(y - row * squareHeight) > Math.max(1, squareHeight * 0.04)
+    ) return;
+
+    return orientation === 'w'
+        ? [column, ranks - 1 - row]
+        : [files - 1 - column, row];
+}
+
+export function getChessgroundCoordsFromPiece(pieceElem) {
+    // A captured piece fading out is no longer part of the position
+    if(pieceElem?.classList?.contains('fading')) return;
+
+    const coords = getChessgroundSquare(pieceElem);
+
+    // Do not trust a board with a piece that cannot be placed
+    if(!coords) state.boardUnsettled = true;
+
+    return coords;
+}

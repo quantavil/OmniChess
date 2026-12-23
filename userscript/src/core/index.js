@@ -19,7 +19,10 @@ import {
     isPawnPromotion,
     filterInvisibleElems,
     convertPieceStrToFen,
-    getBoardPiece
+    getBoardPiece,
+    getPlayerColor,
+    getSiteTurn,
+    hasPendingPremove
 } from '../adapters/index.js';
 
 import {
@@ -97,6 +100,8 @@ import {
 } from '../utils/input.js';
 
 import {
+    gameTracker,
+    commitBoard,
     getFen,
     getPieceChangeAmount,
     getBoardSquareChangeAmount,
@@ -185,10 +190,22 @@ const blacklistedURLs = [
 let boardObserver = null;
 let dumbBoardObservingInterval = null;
 let lastMutationObservationDate = 0;
-let lastTurn = null;
 let lastBoardOrientation = null;
+let lastPlayerColor = null;
 let lastMutationObsProcessedTurn = null;
 let isCheckingBackendReady = false;
+let backendTabOpenedOnceAlready = false;
+let keepAliveLoop = null;
+let settleTimer = null;
+let mutationSettleTimer = null;
+let positionRevision = 0;
+let newMatchPending = false;
+let turnMismatchSince = 0;
+const premove = { pending: false, awaitingClockSync: false };
+
+const BACKEND_WAIT_MS = 5000;
+const SETTLE_DELAY_MS = 100;
+const TURN_MISMATCH_MS = 150;
 
 export const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -200,9 +217,12 @@ function displayImportantNotification(title, text) {
     }
 }
 
-async function processBoardPosition(currentFullFen = getFen(), squareChangeAmount = 0) {
+async function processBoardPosition(currentFullFen = getFen(), isNewMatch = false) {
+    const revision = ++positionRevision;
+
     state.lastCalculatedFullFen = currentFullFen;
     state.lastMoveRequestTime = Date.now();
+    newMatchPending ||= isNewMatch;
 
     clearVisuals(true);
 
@@ -210,9 +230,13 @@ async function processBoardPosition(currentFullFen = getFen(), squareChangeAmoun
 
     if(!state.commLink) return;
 
-    const didBoardOrientationChange = await checkBoardOrientationChange();
+    await checkBoardOrientationChange();
 
-    if(didBoardOrientationChange || squareChangeAmount > 5) {
+    // A newer position arrived while waiting, do not send this one after it
+    if(revision !== positionRevision) return;
+
+    if(newMatchPending) {
+        newMatchPending = false;
         resetCachedValues();
 
         state.matchFirstSuggestionGiven = false;
@@ -220,73 +244,112 @@ async function processBoardPosition(currentFullFen = getFen(), squareChangeAmoun
         state.commLink.commands.newMatchStarted();
     }
 
+    instanceVars.fen.set(commLinkInstanceID, currentFullFen);
     state.commLink.commands.updateBoardFen(currentFullFen);
 }
 state.processBoardPosition = processBoardPosition;
 
-function getTurnFromFenChange(lastFen, newFen) {
-    if(!lastFen || !newFen) return null;
+function publishTurn() {
+    const turn = gameTracker.current?.turn;
 
-    const board1 = lastFen.split(' ', 1)[0].replace(/\d/g, d => ' '.repeat(Number(d))).split('/').join('');
-    const board2 = newFen.split(' ', 1)[0].replace(/\d/g, d => ' '.repeat(Number(d))).split('/').join('');
-
-    for(let i = 0; i < board2.length; i++) {
-        if(board2[i] !== ' ' && board2[i] !== board1[i]) {
-            const piece = board2[i];
-            return piece === piece.toUpperCase() ? 'b' : 'w';
-        }
-    }
-
-    return null;
+    if(turn) instanceVars.turn.set(commLinkInstanceID, turn);
 }
 
-async function determineBoardPositionValidity(turn) {
-    const currentFullFen = getFen();
-    const basicFen = currentFullFen?.split(' ', 1)?.[0];
-    const fenChanged = basicFen !== state.lastCalculatedFullFen?.split(' ', 1)?.[0];
+// Used by the restart trigger: forget the tracked game and read the board again
+async function restartInstance() {
+    gameTracker.reset();
+    state.lastCalculatedFullFen = null;
+    state.matchFirstSuggestionGiven = false;
 
-    const pieceAmountChange = getPieceChangeAmount(state.lastCalculatedFullFen, currentFullFen);
-    const squareChangeAmount = getBoardSquareChangeAmount(state.lastCalculatedFullFen, currentFullFen);
-    const pieceAmount = getPieceAmount();
+    clearVisuals();
+    commitBoard();
+    publishTurn();
+    instanceVars.fen.set(commLinkInstanceID, getFen());
 
-    if(pieceAmount === 0) {
+    await state.commLink.commands.forceInstanceRestart();
+}
+state.restartInstance = restartInstance;
+
+// The clock or move list corrects a guessed turn, or one that premoves left out of sync
+function syncTurnWithSite(basicFen) {
+    const current = gameTracker.current;
+    const siteTurn = current?.basic === basicFen ? getSiteTurn() : null;
+
+    if(siteTurn && siteTurn === current.turn) premove.awaitingClockSync = false;
+
+    const isTrusted = current?.turnSource !== 'guess' && !premove.awaitingClockSync;
+
+    if(!siteTurn || siteTurn === current.turn || isTrusted) {
+        turnMismatchSince = 0;
+        return;
+    }
+
+    // Clocks can lag behind the pieces, only act on a lasting mismatch
+    turnMismatchSince ||= Date.now();
+
+    if(Date.now() - turnMismatchSince < TURN_MISMATCH_MS) return;
+
+    turnMismatchSince = 0;
+    premove.awaitingClockSync = false;
+
+    gameTracker.setTurn(siteTurn);
+    publishTurn();
+    processBoardPosition();
+}
+
+function scheduleSettleCheck(turn) {
+    if(settleTimer) return;
+
+    settleTimer = setTimeout(() => {
+        settleTimer = null;
+
+        if(!state.isUserMouseDown) determineBoardPositionValidity(turn);
+    }, SETTLE_DELAY_MS);
+}
+
+function determineBoardPositionValidity(mutationTurn) {
+    // Queued premoves show pieces where they have not moved yet, wait for the real position
+    if(hasPendingPremove()) {
+        premove.pending = true;
+        turnMismatchSince = 0;
+        return;
+    }
+
+    if(premove.pending) {
+        premove.pending = false;
+        premove.awaitingClockSync = true;
+    }
+
+    // A flip changes the coordinate mapping even when the position stays the same
+    checkBoardOrientationChange().catch(() => {});
+
+    const basicFen = getFen(true);
+
+    if(state.boardUnsettled) return scheduleSettleCheck(mutationTurn);
+
+    if(getPieceAmount() === 0) {
         state.lastCalculatedFullFen = null;
         return;
     }
 
-    if(!fenChanged) return;
+    if(basicFen === state.lastCalculatedFullFen?.split(' ', 1)[0]) return syncTurnWithSite(basicFen);
 
-    const wasCalculatedFenNull = state.lastCalculatedFullFen === null;
-    const previousCalculatedFen = state.lastCalculatedFullFen;
-    state.lastCalculatedFullFen = currentFullFen;
+    turnMismatchSince = 0;
 
-    if (!wasCalculatedFenNull) {
-        state.moveRetryCount = 0;
-    }
+    const pieceAmountChange = getPieceChangeAmount(state.lastCalculatedFullFen, basicFen);
+    const squareChangeAmount = getBoardSquareChangeAmount(state.lastCalculatedFullFen, basicFen);
 
-    if(turn) {
-        if (basicFen && basicFen.includes('/pppppppp/8/8/8/8/PPPPPPPP/')) {
-            turn = 'w';
-        } else {
-            const calculatedTurn = getTurnFromFenChange(previousCalculatedFen, currentFullFen);
-            if (calculatedTurn) {
-                turn = calculatedTurn;
-            } else if(lastTurn === turn) {
-                turn = getBoardOrientation();
-            }
-        }
-        lastTurn = turn;
+    // A piece vanished without arriving anywhere: a half rendered capture
+    if(pieceAmountChange === -1 && squareChangeAmount === 1) return;
 
-        instanceVars.turn.set(commLinkInstanceID, turn);
-    }
+    if(state.lastCalculatedFullFen !== null) state.moveRetryCount = 0;
 
-    if(pieceAmountChange === -1) {
-        if(squareChangeAmount === 1) {
-            return;
-        }
-    }
+    const update = commitBoard(mutationTurn);
 
-    processBoardPosition(getFen(), squareChangeAmount);
+    if(!update) return;
+
+    publishTurn();
+    processBoardPosition(getFen(), update.isNewGame);
 }
 
 function observeNewMoves() {
@@ -302,6 +365,14 @@ function observeNewMoves() {
         if(state.isUserMouseDown) return;
         try {
             lastMutationObservationDate = Date.now();
+
+            // Without cgKey the piece positions are only readable once animations have ended
+            if(state.cgKeyHidden) {
+                clearTimeout(mutationSettleTimer);
+                mutationSettleTimer = setTimeout(() => {
+                    if(!state.isUserMouseDown) determineBoardPositionValidity(lastMutationObsProcessedTurn);
+                }, SETTLE_DELAY_MS);
+            }
 
             const mutationMoveArr = isMutationNewMove(mutationArr); // returns [isNewMove, turn]
             const isNewMove = mutationMoveArr?.[0];
@@ -320,16 +391,21 @@ function observeNewMoves() {
     boardObserver.observe(state.chessBoardElem, { childList: true, subtree: true, attributes: true });
 }
 
-async function checkBoardOrientationChange() {
+async function checkBoardOrientationChange(forceUpdate = false) {
     const boardOrientation = getBoardOrientation();
+    const playerColor = getPlayerColor();
+
+    // The player can be identified later than the board, without any flip
+    if(playerColor !== lastPlayerColor) {
+        lastPlayerColor = playerColor;
+        instanceVars.playerColor.set(commLinkInstanceID, playerColor);
+    }
 
     const boardOrientationChanged = lastBoardOrientation !== boardOrientation;
     const boardOrientationDiffers = state.BoardDrawer && state.BoardDrawer?.orientation !== boardOrientation;
 
-    if(boardOrientationChanged || boardOrientationDiffers) {
+    if(forceUpdate || boardOrientationChanged || boardOrientationDiffers) {
         lastBoardOrientation = boardOrientation;
-
-        instanceVars.playerColor.set(commLinkInstanceID, boardOrientation);
 
         boardUtils.setBoardOrientation(boardOrientation);
 
@@ -378,13 +454,18 @@ function isBoardDrawerNeeded() {
 }
 
 async function start() {
-    await state.commLink.commands.createInstance(commLinkInstanceID);
-
     const pathname = window.location.pathname;
-    const boardOrientation = getBoardOrientation();
 
-    instanceVars.playerColor.set(commLinkInstanceID, boardOrientation);
+    // Seed the player, position and turn before the backend reads them
+    lastPlayerColor = getPlayerColor();
+    instanceVars.playerColor.set(commLinkInstanceID, lastPlayerColor);
+
+    if(commitBoard()?.isNewGame) newMatchPending = true;
+
+    publishTurn();
     instanceVars.fen.set(commLinkInstanceID, getFen());
+
+    await state.commLink.commands.createInstance(commLinkInstanceID);
 
     if(isBoardDrawerNeeded()) {
         if(state.BoardDrawer) state.BoardDrawer?.terminate();
@@ -415,12 +496,13 @@ async function start() {
         }, 50);
     }
 
-    await checkBoardOrientationChange();
+    await checkBoardOrientationChange(true);
 
     refreshSettings();
     observeNewMoves();
 
-    state.commLink.setIntervalAsync(async () => {
+    keepAliveLoop?.stop();
+    keepAliveLoop = state.commLink.setIntervalAsync(async () => {
         await state.commLink.commands.createInstance(commLinkInstanceID);
     }, 1000);
 
@@ -433,7 +515,7 @@ async function start() {
     createInputListener(
         'instanceRestart',
         await getGmConfigValue('instanceRestartTriggerCode'),
-        () => { state.commLink.commands.forceInstanceRestart() }
+        restartInstance
     );
 }
 
@@ -441,19 +523,16 @@ function startWhenBackendReady() {
     if(isCheckingBackendReady) return;
     isCheckingBackendReady = true;
 
-    let timesUrlForceOpened = 0;
-    let i = 0;
+    const startedAt = Date.now();
 
     const interval = state.commLink.setIntervalAsync(async () => {
-        i++;
-
         if(await isOmniChessBackendReady()) {
             start();
 
             isCheckingBackendReady = false;
             interval.stop();
-        } else if(timesUrlForceOpened === 0 && (i % 10 === 0)) {
-            timesUrlForceOpened++;
+        } else if(!backendTabOpenedOnceAlready && Date.now() - startedAt >= BACKEND_WAIT_MS) {
+            backendTabOpenedOnceAlready = true;
 
             const config = GM_getValue(dbValues.OmniChessConfig);
             const isGhost = config?.global?.[configKeys.isUserscriptGhost];
@@ -494,9 +573,11 @@ function initializeIfSiteReady() {
 
 // Side effects execution check:
 if (!(runningOnBackend && !isDevPage)) {
-    window.addEventListener('pointerup', () => { state.isUserMouseDown = false; });
-    window.addEventListener('mouseup', () => { state.isUserMouseDown = false; });
-    window.addEventListener('touchend', () => { state.isUserMouseDown = false; });
+    const releasePointer = () => { state.isUserMouseDown = false; };
+
+    ['pointerup', 'mouseup', 'touchend', 'pointercancel', 'touchcancel']
+        .forEach(type => window.addEventListener(type, releasePointer, true));
+    window.addEventListener('blur', releasePointer);
 
     setupCommLink();
 
@@ -517,6 +598,8 @@ if (!(runningOnBackend && !isDevPage)) {
 
         GM_registerMenuCommand('[g] Get Moves Manually', e => {
             if(state.chessBoardElem) {
+                commitBoard();
+                publishTurn();
                 processBoardPosition();
             } else {
                 displayImportantNotification('Failed to get moves', 'No chessboard element found!');

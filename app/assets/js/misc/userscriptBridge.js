@@ -57,6 +57,21 @@
                 turn: createInstanceVar('turn'),
                 fen: createInstanceVar('fen')
             },
+            // Calls back when a stored value changes. Older userscripts ignore the request,
+            // CommLink then simply keeps polling.
+            addValueChangeListener: (key, callback) => {
+                window.addEventListener('message', event => {
+                    if(event?.data?.type === 'USERSCRIPT_valueChanged' && event.data.key === key)
+                        callback(key);
+                });
+
+                window.postMessage({
+                    sender: 'GUI',
+                    type: 'USERSCRIPT_addValueChangeListener',
+                    messageId: null,
+                    args: [key]
+                }, '*');
+            },
             // NON-ASYNC
             deleteValue: (key) => messageUserscript('USERSCRIPT_deleteValue', [key]),
             setValue: (key, value) => {

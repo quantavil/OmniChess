@@ -202,9 +202,45 @@ addSupportedChessSite('chess.com', {
             }
         });
 
+        if(blacks === 0 && whites === 0) return null;
+
         const turn = blacks > whites ? 'w' : 'b';
 
         return turn || null;
+    },
+
+    'lastMoveSquares': obj => {
+        if(obj.pathname?.includes('/variants')) return null;
+
+        const squares = [...(getBoardElem()?.querySelectorAll('.highlight') || [])]
+            // Red highlights are premoves and markers, not the last move
+            .filter(elem => !/(244,42,50|235,97,80|213,45,45)/.test(elem.style?.backgroundColor?.replace(/\s+/g, '')))
+            .map(elem => elem.className?.toString().match(/square-(\d)(\d)/))
+            .filter(Boolean)
+            .map(match => String.fromCharCode(96 + Number(match[1])) + match[2]);
+        const unique = [...new Set(squares)];
+
+        return unique.length === 2 ? unique : null;
+    },
+
+    'turn': obj => {
+        if(obj.pathname?.includes('/variants')) return null;
+
+        const whiteActive = document.querySelector('[class*="clock-white"][class*="clock-player-turn"]');
+        const blackActive = document.querySelector('[class*="clock-black"][class*="clock-player-turn"]');
+
+        if(whiteActive && !blackActive) return 'w';
+        if(blackActive && !whiteActive) return 'b';
+
+        return null;
+    },
+
+    // While premoves are queued, the pieces are shown where they would end up
+    'hasPendingPremove': obj => {
+        if(obj.pathname?.includes('/variants')) return false;
+
+        return [...(getBoardElem()?.querySelectorAll('.highlight') || [])]
+            .some(elem => elem.style?.backgroundColor?.replace(/\s+/g, '').includes('244,42,50'));
     },
 
     'isMutationNewMove': obj => {
@@ -215,6 +251,17 @@ addSupportedChessSite('chess.com', {
             if(state.isUserMouseDown) return [false, null];
             return [true, getBoardOrientation()]; // allow everything, always make own turn
         }
+
+        // Any piece change or removed highlight counts, even when premove highlights clear in the same batch
+        const isPieceElem = node => node?.nodeType === 1
+            && (node.classList?.contains('piece') || Boolean(node.querySelector?.('.piece')));
+        const hasPieceChange = mutationArr.some(m =>
+            m?.target?.classList?.contains('piece')
+            || [...(m?.addedNodes || []), ...(m?.removedNodes || [])].some(isPieceElem)
+            || [...(m?.removedNodes || [])].some(node => node?.classList?.contains('highlight'))
+        );
+
+        if(hasPieceChange) return [true, getMutationTurn(mutationArr)];
 
         if(mutationArr.length === 1)
             return [false, null];

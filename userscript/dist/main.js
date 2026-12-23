@@ -26,6 +26,7 @@
 // @grant       GM_setValue
 // @grant       GM_deleteValue
 // @grant       GM_listValues
+// @grant       GM_addValueChangeListener
 // @grant       GM_openInTab
 // @grant       GM.getValue
 // @grant       GM.setValue
@@ -37,7 +38,7 @@
 // @grant       GM_notification
 // @grant       unsafeWindow
 // @run-at      document-start
-// @version     1.0.0
+// @version     1.2.0
 // @namespace   https://github.com/quantavil/OmniChess
 // @license     GPL-3.0
 // ==/UserScript==
@@ -264,9 +265,12 @@ var state = {
   lastBoardRanks: null,
   lastBoardFiles: null,
   lastBoardMatrix: null,
+  boardUnsettled: false,
+  cgKeyHidden: false,
   isMovesOnDemandActive: false,
   matchFirstSuggestionGiven: false,
   commLink: null,
+  restartInstance: null,
   lastCalculatedFullFen: null,
   moveRetryCount: 0,
   getBoardDimensions: () => [8, 8],
@@ -445,6 +449,37 @@ function fenCoordArrToDomCoord(fenCoordArr) {
   });
   return centerCoordinates;
 }
+function getChessgroundSquare(pieceElem) {
+  if (!pieceElem)
+    return;
+  const key = pieceElem.cgKey || pieceElem.wrappedJSObject?.cgKey;
+  if (key)
+    return chessCoordinatesToIndex(key);
+  state.cgKeyHidden = true;
+  const boardElem = pieceElem.parentElement || state.chessBoardElem;
+  const orientation = state.getBoardOrientation();
+  if (!boardElem || !orientation)
+    return;
+  const [ranks, files] = state.getBoardDimensions();
+  const squareWidth = boardElem.clientWidth / files;
+  const squareHeight = boardElem.clientHeight / ranks;
+  if (!squareWidth || !squareHeight)
+    return;
+  const [x, y] = extractElemTransformData(pieceElem);
+  const column = Math.round(x / squareWidth);
+  const row = Math.round(y / squareHeight);
+  if (column < 0 || column >= files || row < 0 || row >= ranks || Math.abs(x - column * squareWidth) > Math.max(1, squareWidth * 0.04) || Math.abs(y - row * squareHeight) > Math.max(1, squareHeight * 0.04))
+    return;
+  return orientation === "w" ? [column, ranks - 1 - row] : [files - 1 - column, row];
+}
+function getChessgroundCoordsFromPiece(pieceElem) {
+  if (pieceElem?.classList?.contains("fading"))
+    return;
+  const coords = getChessgroundSquare(pieceElem);
+  if (!coords)
+    state.boardUnsettled = true;
+  return coords;
+}
 
 // src/adapters/index.js
 var supportedSites = {};
@@ -481,6 +516,7 @@ function getBoardOrientation() {
 function getBoardMatrix() {
   const [boardRanks, boardFiles] = getBoardDimensions();
   const board = Array.from({ length: boardRanks }, () => Array(boardFiles).fill(1));
+  state.boardUnsettled = false;
   const pieceElems = getPieceElem(true);
   const isValidPieceElemsArray = Array.isArray(pieceElems) || pieceElems instanceof NodeList;
   if (isValidPieceElemsArray) {
@@ -515,6 +551,26 @@ function isPawnPromotion(bestMove) {
     return true;
   }
   return false;
+}
+function getPlayerColor() {
+  return getSiteData("playerColor") || getBoardOrientation();
+}
+function getSiteTurn() {
+  return getSiteData("turn");
+}
+function getLastMoveSquares() {
+  return getSiteData("lastMoveSquares");
+}
+function hasPendingPremove() {
+  return Boolean(getSiteData("hasPendingPremove"));
+}
+function getChessgroundOrientation() {
+  const wrap = getBoardElem()?.closest?.(".cg-wrap");
+  if (wrap?.classList.contains("orientation-black"))
+    return "b";
+  if (wrap?.classList.contains("orientation-white"))
+    return "w";
+  return null;
 }
 function getSiteData(dataType, obj) {
   const pathname = window.location.pathname;
@@ -583,88 +639,371 @@ function getMutationTurn(mutationArr) {
   return turn || null;
 }
 
+// src/utils/gameState.js
+var STANDARD_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
+var HISTORY_LIMIT = 512;
+var colorOf = (piece) => piece ? piece === piece.toUpperCase() ? "w" : "b" : null;
+var opposite = (color) => color === "w" ? "b" : "w";
+var squareName = (board, r, c) => String.fromCharCode(97 + c) + (board.length - r);
+function parseBoard(fen) {
+  return String(fen).split(" ")[0].replace(/\[[^\]]*\]$/, "").split("/").map((row) => (row.match(/\d+|\+?[^\d+~]~?/g) || []).flatMap((token) => /^\d+$/.test(token) ? Array(Number(token)).fill("") : [token]));
+}
+function isStartPosition(board) {
+  if (board.length !== 8 || board.some((row) => row.length !== 8))
+    return false;
+  const back = board[0].join("");
+  return board[1].every((x) => x === "p") && board[6].every((x) => x === "P") && board.slice(2, 6).every((row) => row.every((x) => !x)) && /^[kqrbn]{8}$/.test(back) && back.toUpperCase() === board[7].join("");
+}
+function diffBoards(prev, next) {
+  if (prev.length !== next.length || prev.some((row, r) => row.length !== next[r].length))
+    return null;
+  const diffs = [];
+  next.forEach((row, r) => row.forEach((after, c) => {
+    if (prev[r][c] !== after)
+      diffs.push({ r, c, before: prev[r][c], after });
+  }));
+  return diffs;
+}
+function applyMove(board, move) {
+  const next = board.map((row) => [...row]);
+  if (move.type === "castle") {
+    const { kingFrom, rookFrom, kingTo, rookTo } = move;
+    const king = next[kingFrom.r][kingFrom.c];
+    const rook = next[rookFrom.r][rookFrom.c];
+    next[kingFrom.r][kingFrom.c] = "";
+    next[rookFrom.r][rookFrom.c] = "";
+    next[kingTo.r][kingTo.c] = king;
+    next[rookTo.r][rookTo.c] = rook;
+  } else {
+    if (move.from) {
+      if (next[move.from.r][move.from.c] !== move.piece)
+        return null;
+      next[move.from.r][move.from.c] = "";
+    }
+    if (move.enPassant)
+      next[move.enPassant.r][move.enPassant.c] = "";
+    next[move.to.r][move.to.c] = move.placed;
+  }
+  return next;
+}
+function explains(prev, next, moves) {
+  let board = prev;
+  for (const move of moves) {
+    board = applyMove(board, move);
+    if (!board)
+      return false;
+  }
+  return diffBoards(board, next)?.length === 0;
+}
+var isForwards = (piece, from, to) => piece.toLowerCase() !== "p" || (piece === "P" ? to.r < from.r : to.r > from.r);
+function parseColorMove(prev, diffs, color) {
+  const came = diffs.filter((d) => colorOf(d.after) === color);
+  const left = diffs.filter((d) => colorOf(d.before) === color);
+  const king = color === "w" ? "K" : "k";
+  const rook = color === "w" ? "R" : "r";
+  const pawn = color === "w" ? "P" : "p";
+  const kingTo = came.find((d) => d.after === king);
+  const rookTo = came.find((d) => d.after === rook);
+  if (came.length === 2) {
+    const kingFrom = left.find((d) => d.before === king);
+    const rookFrom = left.find((d) => d.before === rook);
+    if (!kingTo || !rookTo || !kingFrom || !rookFrom)
+      return null;
+    if ([kingFrom, rookFrom, rookTo].some((d) => d.r !== kingTo.r))
+      return null;
+    return { type: "castle", color, kingFrom, kingTo, rookFrom, rookTo };
+  }
+  if (came.length !== 1)
+    return null;
+  const to = came[0];
+  let placed = to.after;
+  let sources = left.filter((d) => d !== to && d.before === placed && colorOf(d.after) !== color);
+  if (!sources.length && to.r === (color === "w" ? 0 : prev.length - 1) && placed !== pawn) {
+    sources = left.filter((d) => d.before === pawn && Math.abs(d.c - to.c) <= 1 && Math.abs(d.r - to.r) === 1);
+  }
+  if (!sources.length) {
+    const isDrop = !to.before && !left.length;
+    return isDrop ? { type: "drop", color, to, piece: placed, placed } : null;
+  }
+  if (sources.length > 1)
+    return null;
+  const from = sources[0];
+  const piece = from.before;
+  if (!isForwards(piece, from, to))
+    return null;
+  const move = { type: "move", color, from, to, piece, placed, capture: Boolean(to.before) };
+  if (piece === pawn && from.c !== to.c && !to.before) {
+    const enemyPawn = color === "w" ? "p" : "P";
+    const taken = diffs.find((d) => d.r === from.r && d.c === to.c && d.before === enemyPawn && !d.after);
+    if (taken) {
+      move.enPassant = taken;
+      move.capture = true;
+    }
+  }
+  return move;
+}
+function findSingleMove(prev, next, diffs, color) {
+  const move = parseColorMove(prev, diffs, color);
+  return move && explains(prev, next, [move]) ? [move] : null;
+}
+function findTwoMoves(prev, next, diffs, first) {
+  for (const color of [first, opposite(first)]) {
+    const reply = opposite(color);
+    const replyMove = parseColorMove(prev, diffs, reply);
+    if (!replyMove)
+      continue;
+    let move = parseColorMove(prev, diffs, color);
+    if (!move && replyMove.type === "move" && !diffs.some((d) => colorOf(d.after) === color)) {
+      const vacated = diffs.filter((d) => colorOf(d.before) === color && !d.after && d !== replyMove.enPassant);
+      const to = replyMove.to;
+      if (vacated.length === 1 && isForwards(vacated[0].before, vacated[0], to)) {
+        const piece = vacated[0].before;
+        move = { type: "move", color, from: vacated[0], to, piece, placed: piece };
+      }
+    }
+    if (move && explains(prev, next, [move, replyMove]))
+      return [move, replyMove];
+  }
+  return null;
+}
+function seedCastlingRights(board, chess960) {
+  if (board.length !== 8 || board.some((row) => row.length !== 8))
+    return [];
+  const rights = [];
+  for (const color of ["w", "b"]) {
+    const white = color === "w";
+    const row = white ? 7 : 0;
+    const king = white ? "K" : "k";
+    const rook = white ? "R" : "r";
+    const kingFile = chess960 ? board[row].indexOf(king) : 4;
+    if (board[row][kingFile] !== king)
+      continue;
+    const rooks = [...board[row].keys()].filter((c) => board[row][c] === rook);
+    const sides = chess960 ? [rooks.filter((c) => c > kingFile).pop(), rooks.find((c) => c < kingFile)] : [7, 0].map((c) => rooks.includes(c) ? c : undefined);
+    sides.forEach((rookFile, side) => {
+      if (rookFile === undefined)
+        return;
+      const fileLetter = String.fromCharCode(97 + rookFile);
+      const letter = chess960 ? fileLetter : "kq"[side];
+      rights.push({ letter: white ? letter.toUpperCase() : letter, color, row, kingFile, rookFile });
+    });
+  }
+  return rights;
+}
+var survivingRights = (rights, board) => rights.filter(({ color, row, kingFile, rookFile }) => board[row]?.[kingFile] === (color === "w" ? "K" : "k") && board[row]?.[rookFile] === (color === "w" ? "R" : "r"));
+var lostByMove = (right, move) => {
+  if (move.color !== right.color)
+    return false;
+  if (move.type === "castle")
+    return true;
+  if (move.type !== "move")
+    return false;
+  if (move.piece.toLowerCase() === "k")
+    return true;
+  return move.piece.toLowerCase() === "r" && move.from.r === right.row && move.to.r === right.row && (move.from.c - right.kingFile) * (move.to.c - right.kingFile) < 0;
+};
+function enPassantTarget(board, move) {
+  if (board.length !== 8 || move.type !== "move" || move.piece.toLowerCase() !== "p")
+    return "-";
+  const homeRow = move.color === "w" ? 6 : 1;
+  if (move.from.r !== homeRow || Math.abs(move.to.r - homeRow) !== 2)
+    return "-";
+  return squareName(board, (move.from.r + move.to.r) / 2, move.from.c);
+}
+function advance(state, basic, board, moves) {
+  let next = { ...state, basic };
+  let current = parseBoard(state.basic);
+  for (const move of moves) {
+    current = applyMove(current, move);
+    const irreversible = move.capture || move.piece?.toLowerCase() === "p";
+    next = {
+      ...next,
+      turn: opposite(move.color),
+      turnSource: "move",
+      rights: survivingRights(next.rights.filter((right) => !lostByMove(right, move)), current),
+      ep: enPassantTarget(current, move),
+      halfmove: irreversible ? 0 : next.halfmove + 1,
+      fullmove: move.color === "b" ? next.fullmove + 1 : next.fullmove
+    };
+  }
+  return next;
+}
+function seed(basic, context) {
+  const board = parseBoard(basic);
+  const state = {
+    basic,
+    turn: context.siteTurn || context.fallbackTurn || "w",
+    turnSource: context.siteTurn ? "site" : "guess",
+    rights: seedCastlingRights(board, context.chess960),
+    ep: "-",
+    halfmove: 0,
+    fullmove: 1
+  };
+  if (isStartPosition(board))
+    return { ...state, turn: "w", turnSource: "start" };
+  const start = parseBoard(STANDARD_START);
+  const diffs = diffBoards(start, board);
+  const firstMove = diffs && findSingleMove(start, board, diffs, "w");
+  if (firstMove) {
+    const initial = seed(STANDARD_START, context);
+    return advance(initial, basic, board, firstMove);
+  }
+  const squares = (context.lastMoveSquares || []).map((square) => ({
+    c: square.charCodeAt(0) - 97,
+    r: board.length - Number(square.slice(1))
+  }));
+  const occupied = squares.filter(({ r, c }) => board[r]?.[c]);
+  if (squares.length !== 2 || occupied.length !== 1)
+    return state;
+  const to = occupied[0];
+  const from = squares.find((x) => x !== to);
+  const piece = board[to.r][to.c];
+  const color = colorOf(piece);
+  if (context.siteTurn && context.siteTurn !== opposite(color))
+    return state;
+  return {
+    ...state,
+    turn: opposite(color),
+    turnSource: context.siteTurn ? "site" : "move",
+    ep: from.c === to.c ? enPassantTarget(board, { type: "move", color, piece, from, to }) : "-"
+  };
+}
+var formatCastling = (rights) => rights.map((x) => x.letter).join("") || "-";
+function createGameStateTracker() {
+  let history = [];
+  const current = () => history[history.length - 1] || null;
+  function push(state) {
+    history.push(state);
+    if (history.length > HISTORY_LIMIT)
+      history.shift();
+  }
+  function resolve(basic, context) {
+    const state = current();
+    if (!state)
+      return { state: seed(basic, context), isNewGame: false };
+    const prev = parseBoard(state.basic);
+    const next = parseBoard(basic);
+    const diffs = diffBoards(prev, next);
+    const isStart = isStartPosition(next);
+    const changed = diffs ? diffs.length : Infinity;
+    if (diffs) {
+      const [only] = diffs;
+      if (changed === 1 && only.before.toLowerCase() === "p" && only.after && colorOf(only.before) === colorOf(only.after) && only.r === (only.before === "P" ? 0 : next.length - 1))
+        return { state: { ...state, basic }, isNewGame: false };
+      const expected = findSingleMove(prev, next, diffs, state.turn);
+      if (expected)
+        return { state: advance(state, basic, next, expected), isNewGame: false };
+    }
+    if (!isStart) {
+      for (let i = history.length - 2;i >= 0; i--) {
+        if (history[i].basic === basic)
+          return { state: history[i], isNewGame: false, restoreIndex: i };
+      }
+      const moves = diffs && (findTwoMoves(prev, next, diffs, state.turn) || findSingleMove(prev, next, diffs, opposite(state.turn)));
+      if (moves)
+        return { state: advance(state, basic, next, moves), isNewGame: false };
+    }
+    const count = (board) => board.flat().filter(Boolean).length;
+    const countChange = count(next) - count(prev);
+    const isNewGame = !diffs || (isStart ? changed > 1 : countChange >= 2 || changed > 8);
+    if (isNewGame)
+      return { state: seed(basic, context), isNewGame: true, isStart };
+    const colorsCame = new Set(diffs.map((d) => colorOf(d.after)).filter(Boolean));
+    const onlyRemovals = !colorsCame.size && diffs.length > 1;
+    const heuristic = colorsCame.size === 1 ? opposite([...colorsCame][0]) : onlyRemovals ? opposite(state.turn) : null;
+    const pawns = (board) => board.flat().filter((x) => x.toLowerCase() === "p").length;
+    const pawnsChanged = pawns(prev) !== pawns(next) || diffs.some((d) => d.before.toLowerCase() === "p" || d.after.toLowerCase() === "p");
+    return {
+      state: {
+        ...state,
+        basic,
+        turn: context.siteTurn || heuristic || state.turn,
+        turnSource: context.siteTurn ? "site" : "guess",
+        rights: survivingRights(state.rights, next),
+        ep: "-",
+        halfmove: pawnsChanged || countChange < 0 ? 0 : state.halfmove + 1
+      },
+      isNewGame: false
+    };
+  }
+  return {
+    reset() {
+      history = [];
+    },
+    get current() {
+      return current();
+    },
+    update(basic, context = {}) {
+      if (current()?.basic === basic)
+        return { state: current(), changed: false, isNewGame: false };
+      const result = resolve(basic, context);
+      if (result.restoreIndex !== undefined)
+        history.length = result.restoreIndex + 1;
+      else {
+        if (result.isStart)
+          history = [];
+        push(result.state);
+      }
+      return { state: result.state, changed: true, isNewGame: result.isNewGame };
+    },
+    peek(basic, context = {}) {
+      return current()?.basic === basic ? current() : resolve(basic, context).state;
+    },
+    setTurn(turn, source = "site") {
+      const state = current();
+      if (!state || state.turn === turn)
+        return;
+      history[history.length - 1] = { ...state, turn, turnSource: source, ep: "-" };
+    }
+  };
+}
+function formatFen(basic, state, { noCastling = false } = {}) {
+  const castling = noCastling ? "-" : formatCastling(state.rights);
+  return `${basic} ${state.turn} ${castling} ${state.ep} ${state.halfmove} ${state.fullmove}`;
+}
+
 // src/utils/fen.js
+var gameTracker = createGameStateTracker();
 function getFenPieceColor(pieceFenStr) {
   return pieceFenStr == pieceFenStr.toUpperCase() ? "w" : "b";
 }
 function getFenPieceOppositeColor(pieceFenStr) {
   return getFenPieceColor(pieceFenStr) == "w" ? "b" : "w";
 }
-function getRights(boardMatrix) {
-  if (!boardMatrix)
-    boardMatrix = getBoardMatrix();
-  let rights = "";
-  const useChess960 = getConfigValue(configKeys.useChess960);
-  const [boardRanks, boardFiles] = state.getBoardDimensions();
-  function getPieceFromMatrix(coord) {
-    const indexArr = chessCoordinatesToIndex(coord);
-    return boardMatrix?.[boardRanks - (indexArr[1] + 1)]?.[indexArr[0]];
-  }
-  if (useChess960) {
-    let whiteKingX = -1;
-    let whiteRooks = [];
-    for (let x = 0;x < 8; x++) {
-      const piece = getPieceFromMatrix(String.fromCharCode(97 + x) + "1");
-      if (piece === "K")
-        whiteKingX = x;
-      else if (piece === "R")
-        whiteRooks.push(x);
-    }
-    if (whiteKingX !== -1) {
-      const kSideRook = whiteRooks.filter((x) => x > whiteKingX).pop();
-      if (kSideRook !== undefined) {
-        rights += String.fromCharCode(65 + kSideRook);
-      }
-      const qSideRook = whiteRooks.filter((x) => x < whiteKingX).shift();
-      if (qSideRook !== undefined) {
-        rights += String.fromCharCode(65 + qSideRook);
-      }
-    }
-    let blackKingX = -1;
-    let blackRooks = [];
-    for (let x = 0;x < 8; x++) {
-      const piece = getPieceFromMatrix(String.fromCharCode(97 + x) + "8");
-      if (piece === "k")
-        blackKingX = x;
-      else if (piece === "r")
-        blackRooks.push(x);
-    }
-    if (blackKingX !== -1) {
-      const kSideRook = blackRooks.filter((x) => x > blackKingX).pop();
-      if (kSideRook !== undefined) {
-        rights += String.fromCharCode(97 + kSideRook);
-      }
-      const qSideRook = blackRooks.filter((x) => x < blackKingX).shift();
-      if (qSideRook !== undefined) {
-        rights += String.fromCharCode(97 + qSideRook);
-      }
-    }
-  } else {
-    const e1 = getPieceFromMatrix("e1"), h1 = getPieceFromMatrix("h1"), a1 = getPieceFromMatrix("a1");
-    if (e1 == "K" && h1 == "R")
-      rights += "K";
-    if (e1 == "K" && a1 == "R")
-      rights += "Q";
-    const e8 = getPieceFromMatrix("e8"), h8 = getPieceFromMatrix("h8"), a8 = getPieceFromMatrix("a8");
-    if (e8 == "k" && h8 == "r")
-      rights += "k";
-    if (e8 == "k" && a8 == "r")
-      rights += "q";
-  }
-  return rights ? rights : "-";
-}
 function squeezeEmptySquares(fenStr) {
   return fenStr.replace(/1+/g, (match) => match.length);
 }
-function getFen(onlyBasic) {
+function getBasicFen() {
   const boardMatrix = getBoardMatrix();
-  const basicFen = squeezeEmptySquares(boardMatrix.map((x) => x.join("")).join("/"));
-  if (onlyBasic) {
+  return squeezeEmptySquares(boardMatrix.map((x) => x.join("")).join("/"));
+}
+function getVariantRules() {
+  const variant = getChessVariant() || "";
+  return {
+    chess960: Boolean(getConfigValue(configKeys.useChess960)) || /960|fischerandom/i.test(variant),
+    noCastling: /antichess|racingkings|nocastl|giveaway|suicide/i.test(variant)
+  };
+}
+function getTrackerContext(fallbackTurn) {
+  return {
+    chess960: getVariantRules().chess960,
+    siteTurn: getSiteTurn(),
+    lastMoveSquares: getLastMoveSquares(),
+    fallbackTurn: fallbackTurn || getBoardOrientation()
+  };
+}
+function commitBoard(fallbackTurn) {
+  const basicFen = getBasicFen();
+  if (state.boardUnsettled || hasPendingPremove())
+    return null;
+  return gameTracker.update(basicFen, getTrackerContext(fallbackTurn));
+}
+function getFen(onlyBasic) {
+  const basicFen = getBasicFen();
+  if (onlyBasic)
     return basicFen;
-  }
-  const turn = instanceVars.turn.get(commLinkInstanceID) || getBoardOrientation();
-  const fullFen = `${basicFen} ${turn} ${getRights(boardMatrix)} - 0 1`;
-  return fullFen;
+  const positionState = gameTracker.current?.basic === basicFen ? gameTracker.current : gameTracker.peek(basicFen, getTrackerContext());
+  return formatFen(basicFen, positionState, getVariantRules());
 }
 var countTotalPieces = (fen) => (fen.split(" ")[0].match(/[rnbqkp]/gi) || []).length;
 function getPieceChangeAmount(lastFen, newFen) {
@@ -1487,6 +1826,7 @@ function canvasHasPixelAt(canvas, [xPercentage, yPercentage], debug) {
 
 // src/utils/sandbox.js
 function exposeViaMessages() {
+  const subscribedKeys = new Set;
   const handlers = {
     USERSCRIPT_getValue: (args, messageId) => {
       const [key] = args;
@@ -1506,6 +1846,17 @@ function exposeViaMessages() {
     USERSCRIPT_listValues: (args, messageId) => {
       const value = GM_listValues();
       window.postMessage({ messageId, value }, window.location.origin);
+    },
+    USERSCRIPT_addValueChangeListener: (args) => {
+      const [key] = args;
+      if (typeof GM_addValueChangeListener !== "function" || typeof key !== "string")
+        return;
+      if (subscribedKeys.has(key))
+        return;
+      subscribedKeys.add(key);
+      GM_addValueChangeListener(key, () => {
+        window.postMessage({ type: "USERSCRIPT_valueChanged", key }, window.location.origin);
+      });
     },
     USERSCRIPT_getInfo: (args, messageId) => {
       const value = typeof GM_info !== "undefined" ? JSON.parse(JSON.stringify(GM_info)) : {};
@@ -1551,6 +1902,9 @@ function exposeViaUnsafe() {
     setValue: (val, data) => GM_setValue(val, data),
     deleteValue: (val) => GM_deleteValue(val),
     listValues: (val) => GM_listValues(val),
+    addValueChangeListener: typeof GM_addValueChangeListener === "function" ? (key, callback) => {
+      GM_addValueChangeListener(key, () => callback(key));
+    } : undefined,
     instanceVars,
     getInfo: () => GM_info
   };
@@ -1767,7 +2121,7 @@ function addMovesOnDemandListeners() {
       lastProcessedSquareFen = modLastEnteredSquare.squareFen;
       const pieceFen = modLastEnteredSquare.pieceFen;
       const isPieceWhite = pieceFen >= "A" && pieceFen <= "Z";
-      const isPlayerPiece = state.lastBoardOrientation === "w" === isPieceWhite;
+      const isPlayerPiece = getPlayerColor() === "w" === isPieceWhite;
       if (!pieceFen)
         return;
       const legalMovesArr = getPiecePaths(state.lastBoardMatrix, modLastEnteredSquare.squareIndex, pieceFen, isPieceWhite)?.map((pathArr) => lastProcessedSquareFen + indexToChessCoordinates(pathArr));
@@ -1808,7 +2162,29 @@ function addMovesOnDemandListeners() {
     }
 }
 
-// src/core/comm.js
+// src/core/commLinkHandler.js
+var PACKET_PREFIX = "commlink-packet-";
+var BELL_KEY = "commlink-bell";
+var FAST_WINDOW_MS = 500;
+var PEER_POLL_MS = 10;
+var BELL_POLL_MS = 100;
+var LEGACY_PEER_MEMORY_MS = 60000;
+var STALE_PACKET_MS = 20000;
+var CLEANUP_INTERVAL_MS = 1e4;
+var KEEP_ALIVE_COMMANDS = ["createInstance", "ping"];
+var bellHubs = new WeakMap;
+function subscribeToBell(addValueChangeListener, handler) {
+  let subscribers = bellHubs.get(addValueChangeListener);
+  if (!subscribers) {
+    subscribers = new Set;
+    const result = addValueChangeListener(BELL_KEY, () => subscribers.forEach((x) => x.onBell()));
+    result?.catch?.(() => bellHubs.delete(addValueChangeListener));
+    bellHubs.set(addValueChangeListener, subscribers);
+  }
+  subscribers.add(handler);
+  return subscribers;
+}
+
 class CommLinkHandler {
   constructor(commlinkID, configObj) {
     this.commlinkID = commlinkID;
@@ -1816,28 +2192,86 @@ class CommLinkHandler {
     this.maxSendAttempts = configObj?.maxSendAttempts || 3;
     this.statusCheckInterval = configObj?.statusCheckInterval || 25;
     this.silentMode = configObj?.silentMode || false;
-    this.commlinkValueIndicator = "commlink-packet-";
     this.commands = {};
     this.listeners = [];
-    this.greasy = typeof GM === "object" ? GM : {};
-    const getValueMethod = typeof GM_getValue === "function" ? GM_getValue : this.greasy?.getValue || configObj?.functions?.getValue;
-    const setValueMethod = typeof GM_setValue === "function" ? GM_setValue : this.greasy?.setValue || configObj?.functions?.setValue;
-    const deleteValueMethod = typeof GM_deleteValue === "function" ? GM_deleteValue : this.greasy?.deleteValue || configObj?.functions?.deleteValue;
-    const listValuesMethod = typeof GM_listValues === "function" ? GM_listValues : this.greasy?.listValues || configObj?.functions?.listValues;
+    const greasy = typeof GM === "object" ? GM : {};
+    const functions = configObj?.functions || {};
+    const getValueMethod = functions.getValue || (typeof GM_getValue === "function" ? GM_getValue : greasy.getValue);
+    const setValueMethod = functions.setValue || (typeof GM_setValue === "function" ? GM_setValue : greasy.setValue);
+    const deleteValueMethod = functions.deleteValue || (typeof GM_deleteValue === "function" ? GM_deleteValue : greasy.deleteValue);
+    const listValuesMethod = functions.listValues || (typeof GM_listValues === "function" ? GM_listValues : greasy.listValues);
+    const addValueChangeListenerMethod = configObj?.functions ? functions.addValueChangeListener : typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : greasy.addValueChangeListener;
     this.storage = {
       getValue: async (key) => await getValueMethod(key),
       setValue: (key, value) => setValueMethod(key, value),
       deleteValue: (key) => deleteValueMethod(key),
       listValues: async () => await listValuesMethod()
     };
-    this.removeOldPackets();
-    this.receiveInterval = this.setIntervalAsync(async () => {
-      await this.receivePackets();
-    }, this.statusCheckInterval);
+    this.running = true;
+    this.wakeCallback = null;
+    this.pendingWake = false;
+    this.bellSeen = false;
+    this.hasSent = false;
+    this.lastActivity = 0;
+    this.legacyPeerAt = 0;
+    this.bellPeerAt = 0;
+    this.lastCleanup = Date.now();
+    this.bellSubscribers = null;
+    if (typeof addValueChangeListenerMethod === "function") {
+      try {
+        this.bellSubscribers = subscribeToBell(addValueChangeListenerMethod, this);
+      } catch (e) {}
+    }
+    this.removeOldPackets().catch(() => {});
+    this.receiveLoop();
   }
-  async removeOldPackets() {
-    const packets = await this.getStoredPackets();
-    packets.filter((packet) => Date.now() - packet?.date > 20000).forEach((packet) => this.removePacketByID(packet.id));
+  onBell() {
+    this.bellSeen = true;
+    this.pendingWake = true;
+    this.wakeCallback?.();
+  }
+  ringBell() {
+    this.write(BELL_KEY, `${Date.now()}-${Math.random()}`);
+  }
+  write(key, value) {
+    try {
+      Promise.resolve(this.storage.setValue(key, value)).catch(() => {});
+    } catch (e) {}
+  }
+  getPollDelay() {
+    const now = Date.now();
+    if (now - this.lastActivity < FAST_WINDOW_MS)
+      return this.statusCheckInterval;
+    if (!this.hasSent)
+      return BELL_POLL_MS;
+    const isLegacyPeer = this.legacyPeerAt > this.bellPeerAt || now - this.legacyPeerAt < LEGACY_PEER_MEMORY_MS;
+    return this.bellSeen && !isLegacyPeer ? BELL_POLL_MS : PEER_POLL_MS;
+  }
+  sleep(ms) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(done, ms);
+      const self = this;
+      function done() {
+        clearTimeout(timer);
+        self.wakeCallback = null;
+        resolve();
+      }
+      this.wakeCallback = done;
+    });
+  }
+  async receiveLoop() {
+    while (this.running) {
+      let delay = 50;
+      try {
+        this.pendingWake = false;
+        if (await this.receivePackets())
+          this.lastActivity = Date.now();
+        delay = this.getPollDelay();
+      } catch (e) {}
+      if (this.pendingWake)
+        continue;
+      await this.sleep(delay);
+    }
   }
   setIntervalAsync(callback, interval = this.statusCheckInterval) {
     let running = true;
@@ -1852,42 +2286,57 @@ class CommLinkHandler {
     return { stop: () => running = false };
   }
   getCommKey(packetID) {
-    return this.commlinkValueIndicator + packetID;
+    return PACKET_PREFIX + packetID;
   }
   async getStoredPackets() {
     const keys = await this.storage.listValues();
-    const packets = await Promise.all(keys.filter((k) => k.includes(this.commlinkValueIndicator)).map((k) => this.storage.getValue(k)));
-    return packets.filter(Boolean);
+    const packets = await Promise.all(keys.filter((k) => k.includes(PACKET_PREFIX)).map((k) => this.storage.getValue(k).catch(() => {
+      return;
+    })));
+    return packets.filter((x) => x && typeof x === "object").sort((a, b) => a.date - b.date);
   }
-  addPacket(packet) {
-    this.storage.setValue(this.getCommKey(packet.id), packet);
+  async removeOldPackets(packets) {
+    packets = packets || await this.getStoredPackets();
+    packets.filter((packet) => Date.now() - packet.date > STALE_PACKET_MS).forEach((packet) => this.removePacketByID(packet.id));
   }
   removePacketByID(packetID) {
-    this.storage.deleteValue(this.getCommKey(packetID));
+    try {
+      Promise.resolve(this.storage.deleteValue(this.getCommKey(packetID))).catch(() => {});
+    } catch (e) {}
   }
   async findPacketByID(packetID) {
     return await this.storage.getValue(this.getCommKey(packetID));
   }
-  editPacket(newPacket) {
-    this.storage.setValue(this.getCommKey(newPacket.id), newPacket);
+  async editPacket(packet) {
+    if (!await this.findPacketByID(packet.id))
+      return;
+    this.write(this.getCommKey(packet.id), packet);
   }
   async send(platform, cmd, d) {
     for (let attempts = 1;attempts <= this.maxSendAttempts; attempts++) {
       const packetID = crypto.randomUUID();
       const attemptStartDate = Date.now();
-      const packet = { sender: platform, id: packetID, command: cmd, data: d, date: attemptStartDate };
+      const packet = { sender: platform, id: packetID, command: cmd, data: d, date: attemptStartDate, bell: true };
       if (!this.silentMode)
         console.log(`[CommLink Sender] Sending packet! (#${attempts} attempt):`, packet);
-      this.addPacket(packet);
-      while (Date.now() - attemptStartDate <= this.singlePacketResponseWaitTime) {
-        const poolPacket = await this.findPacketByID(packetID);
+      this.hasSent = true;
+      if (!KEEP_ALIVE_COMMANDS.includes(cmd))
+        this.lastActivity = Date.now();
+      this.write(this.getCommKey(packetID), packet);
+      this.ringBell();
+      let elapsed = 0;
+      while (elapsed <= this.singlePacketResponseWaitTime) {
+        const poolPacket = await this.findPacketByID(packetID).catch(() => {
+          return;
+        });
         if (poolPacket?.result !== undefined && poolPacket.result !== null) {
           if (!this.silentMode)
             console.log(`[CommLink Sender] Got result for a packet (${packetID}):`, poolPacket.result);
           this.removePacketByID(packetID);
           return poolPacket.result;
         }
-        await new Promise((res) => setTimeout(res, this.statusCheckInterval));
+        await new Promise((res) => setTimeout(res, Math.min(50, Math.max(this.statusCheckInterval, elapsed / 8))));
+        elapsed = Date.now() - attemptStartDate;
       }
       this.removePacketByID(packetID);
     }
@@ -1897,37 +2346,60 @@ class CommLinkHandler {
     this.commands[name] = async (data) => await this.send(obj?.commlinkID || this.commlinkID, name, obj?.data || data);
   }
   registerListener(sender, commandHandler) {
-    const listener = {
-      sender,
-      commandHandler
-    };
-    this.listeners.push(listener);
+    this.listeners.push({ sender, commandHandler });
   }
   async receivePackets() {
     const packets = await this.getStoredPackets();
+    let wasActive = false;
+    if (Date.now() - this.lastCleanup > CLEANUP_INTERVAL_MS) {
+      this.lastCleanup = Date.now();
+      this.removeOldPackets(packets).catch(() => {});
+    }
     for (const packet of packets) {
       for (const listener of this.listeners) {
-        if (packet.sender === listener.sender && !packet.hasOwnProperty("result")) {
-          try {
-            const result = await listener.commandHandler(packet);
-            packet.result = result;
-            this.editPacket(packet);
-            if (!this.silentMode) {
-              if (packet.result == null)
-                console.log("[CommLink Receiver] Possibly failed to handle packet:", packet);
-              else
-                console.log("[CommLink Receiver] Successfully handled a packet:", packet);
-            }
-          } catch (error) {
-            console.error("[CommLink Receiver] Error handling packet:", error);
-          }
+        if (packet.sender !== listener.sender || packet.hasOwnProperty("result"))
+          continue;
+        if (packet.bell)
+          this.bellPeerAt = Date.now();
+        else
+          this.legacyPeerAt = Date.now();
+        let result = null;
+        try {
+          result = await listener.commandHandler(packet);
+        } catch (error) {
+          console.error("[CommLink Receiver] Error handling packet:", error);
         }
+        packet.result = result === undefined ? null : result;
+        await this.editPacket(packet);
+        if (!KEEP_ALIVE_COMMANDS.includes(packet.command))
+          wasActive = true;
+        if (!this.silentMode)
+          console.log("[CommLink Receiver] Handled a packet:", packet);
       }
     }
+    return wasActive;
   }
   kill() {
-    this.receiveInterval?.stop();
+    this.running = false;
+    this.bellSubscribers?.delete(this);
+    this.wakeCallback?.();
   }
+}
+
+// src/core/comm.js
+function withoutStaleMoves(markings) {
+  if (!markings?.length || hasPendingPremove())
+    return markings;
+  const board = getBoardMatrix();
+  if (state.boardUnsettled || !board.some((row) => row.some((x) => x !== 1)))
+    return markings;
+  return markings.filter((marking) => {
+    const from = marking?.player?.[0];
+    if (!from || from.includes("@"))
+      return true;
+    const [x, y] = chessCoordinatesToMatrixIndex(from);
+    return board[y]?.[x] !== 1;
+  });
 }
 function setupCommLink() {
   const CommLink = new CommLinkHandler(`frontend_${commLinkInstanceID}`, {
@@ -1941,7 +2413,7 @@ function setupCommLink() {
       domain,
       instanceID: commLinkInstanceID,
       chessVariant: getChessVariant(),
-      playerColor: getBoardOrientation()
+      playerColor: getPlayerColor()
     });
   };
   CommLink.registerSendCommand("ping", { commlinkID: "mum", data: "ping" });
@@ -1966,12 +2438,15 @@ function setupCommLink() {
           return true;
         case "markMoveToSite":
           const profile = packet.data?.[0]?.profile;
+          const markings = withoutStaleMoves(packet.data);
           boardUtils.removeMarkings(profile);
-          boardUtils.markMoves(packet.data);
+          if (packet.data?.length && !markings.length)
+            return true;
+          boardUtils.markMoves(markings);
           const isAutoMove = getConfigValue(configKeys.autoMove, profile);
           const isAutoMoveAfterUser = getConfigValue(configKeys.autoMoveAfterUser, profile);
           const turn = instanceVars.turn.get(commLinkInstanceID) || getBoardOrientation();
-          const isMyTurn = turn === getBoardOrientation();
+          const isMyTurn = turn === getPlayerColor();
           if (isAutoMove && isMyTurn && (!isAutoMoveAfterUser || state.matchFirstSuggestionGiven)) {
             const existingAutomoves = state.activeAutomoves.filter((x) => x.move.active);
             for (const x of existingAutomoves) {
@@ -1979,7 +2454,7 @@ function setupCommLink() {
             }
             const isLegit = getConfigValue(configKeys.autoMoveLegit, profile);
             const isRandom = getConfigValue(configKeys.autoMoveRandom, profile);
-            const move = isRandom ? packet.data[Math.floor(Math.random() * packet.data.length)]?.player : packet.data[0]?.player;
+            const move = isRandom ? markings[Math.floor(Math.random() * markings.length)]?.player : markings[0]?.player;
             makeMove(profile, move, isLegit);
           }
           state.matchFirstSuggestionGiven = true;
@@ -1991,9 +2466,7 @@ function setupCommLink() {
           displayFeedback(packet.data);
           return true;
         case "updateRestartListener":
-          createInputListener("instanceRestart", packet.data, () => {
-            CommLink.commands.forceInstanceRestart();
-          });
+          createInputListener("instanceRestart", packet.data, () => state.restartInstance());
           return true;
         case "updateConcealAssistanceListener":
           createInputListener("concealAssistance", packet.data, toggleConcealAssistance);
@@ -2028,10 +2501,21 @@ var blacklistedURLs = [
 var boardObserver = null;
 var dumbBoardObservingInterval = null;
 var lastMutationObservationDate = 0;
-var lastTurn = null;
 var lastBoardOrientation = null;
+var lastPlayerColor = null;
 var lastMutationObsProcessedTurn = null;
 var isCheckingBackendReady = false;
+var backendTabOpenedOnceAlready = false;
+var keepAliveLoop = null;
+var settleTimer = null;
+var mutationSettleTimer = null;
+var positionRevision = 0;
+var newMatchPending = false;
+var turnMismatchSince = 0;
+var premove = { pending: false, awaitingClockSync: false };
+var BACKEND_WAIT_MS = 5000;
+var SETTLE_DELAY_MS = 100;
+var TURN_MISMATCH_MS = 150;
 var wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function displayImportantNotification(title, text) {
   if (typeof GM_notification === "function") {
@@ -2042,74 +2526,104 @@ function displayImportantNotification(title, text) {
 ` + text);
   }
 }
-async function processBoardPosition(currentFullFen = getFen(), squareChangeAmount = 0) {
+async function processBoardPosition(currentFullFen = getFen(), isNewMatch = false) {
+  const revision = ++positionRevision;
   state.lastCalculatedFullFen = currentFullFen;
   state.lastMoveRequestTime = Date.now();
+  newMatchPending ||= isNewMatch;
   clearVisuals(true);
   boardUtils.setBoardDimensions(getBoardDimensions());
   if (!state.commLink)
     return;
-  const didBoardOrientationChange = await checkBoardOrientationChange();
-  if (didBoardOrientationChange || squareChangeAmount > 5) {
+  await checkBoardOrientationChange();
+  if (revision !== positionRevision)
+    return;
+  if (newMatchPending) {
+    newMatchPending = false;
     resetCachedValues();
     state.matchFirstSuggestionGiven = false;
     state.commLink.commands.newMatchStarted();
   }
+  instanceVars.fen.set(commLinkInstanceID, currentFullFen);
   state.commLink.commands.updateBoardFen(currentFullFen);
 }
 state.processBoardPosition = processBoardPosition;
-function getTurnFromFenChange(lastFen, newFen) {
-  if (!lastFen || !newFen)
-    return null;
-  const board1 = lastFen.split(" ", 1)[0].replace(/\d/g, (d) => " ".repeat(Number(d))).split("/").join("");
-  const board2 = newFen.split(" ", 1)[0].replace(/\d/g, (d) => " ".repeat(Number(d))).split("/").join("");
-  for (let i = 0;i < board2.length; i++) {
-    if (board2[i] !== " " && board2[i] !== board1[i]) {
-      const piece = board2[i];
-      return piece === piece.toUpperCase() ? "b" : "w";
-    }
-  }
-  return null;
+function publishTurn() {
+  const turn = gameTracker.current?.turn;
+  if (turn)
+    instanceVars.turn.set(commLinkInstanceID, turn);
 }
-async function determineBoardPositionValidity(turn) {
-  const currentFullFen = getFen();
-  const basicFen = currentFullFen?.split(" ", 1)?.[0];
-  const fenChanged = basicFen !== state.lastCalculatedFullFen?.split(" ", 1)?.[0];
-  const pieceAmountChange = getPieceChangeAmount(state.lastCalculatedFullFen, currentFullFen);
-  const squareChangeAmount = getBoardSquareChangeAmount(state.lastCalculatedFullFen, currentFullFen);
-  const pieceAmount = getPieceAmount();
-  if (pieceAmount === 0) {
+async function restartInstance() {
+  gameTracker.reset();
+  state.lastCalculatedFullFen = null;
+  state.matchFirstSuggestionGiven = false;
+  clearVisuals();
+  commitBoard();
+  publishTurn();
+  instanceVars.fen.set(commLinkInstanceID, getFen());
+  await state.commLink.commands.forceInstanceRestart();
+}
+state.restartInstance = restartInstance;
+function syncTurnWithSite(basicFen) {
+  const current = gameTracker.current;
+  const siteTurn = current?.basic === basicFen ? getSiteTurn() : null;
+  if (siteTurn && siteTurn === current.turn)
+    premove.awaitingClockSync = false;
+  const isTrusted = current?.turnSource !== "guess" && !premove.awaitingClockSync;
+  if (!siteTurn || siteTurn === current.turn || isTrusted) {
+    turnMismatchSince = 0;
+    return;
+  }
+  turnMismatchSince ||= Date.now();
+  if (Date.now() - turnMismatchSince < TURN_MISMATCH_MS)
+    return;
+  turnMismatchSince = 0;
+  premove.awaitingClockSync = false;
+  gameTracker.setTurn(siteTurn);
+  publishTurn();
+  processBoardPosition();
+}
+function scheduleSettleCheck(turn) {
+  if (settleTimer)
+    return;
+  settleTimer = setTimeout(() => {
+    settleTimer = null;
+    if (!state.isUserMouseDown)
+      determineBoardPositionValidity(turn);
+  }, SETTLE_DELAY_MS);
+}
+function determineBoardPositionValidity(mutationTurn) {
+  if (hasPendingPremove()) {
+    premove.pending = true;
+    turnMismatchSince = 0;
+    return;
+  }
+  if (premove.pending) {
+    premove.pending = false;
+    premove.awaitingClockSync = true;
+  }
+  checkBoardOrientationChange().catch(() => {});
+  const basicFen = getFen(true);
+  if (state.boardUnsettled)
+    return scheduleSettleCheck(mutationTurn);
+  if (getPieceAmount() === 0) {
     state.lastCalculatedFullFen = null;
     return;
   }
-  if (!fenChanged)
+  if (basicFen === state.lastCalculatedFullFen?.split(" ", 1)[0])
+    return syncTurnWithSite(basicFen);
+  turnMismatchSince = 0;
+  const pieceAmountChange = getPieceChangeAmount(state.lastCalculatedFullFen, basicFen);
+  const squareChangeAmount = getBoardSquareChangeAmount(state.lastCalculatedFullFen, basicFen);
+  if (pieceAmountChange === -1 && squareChangeAmount === 1)
     return;
-  const wasCalculatedFenNull = state.lastCalculatedFullFen === null;
-  const previousCalculatedFen = state.lastCalculatedFullFen;
-  state.lastCalculatedFullFen = currentFullFen;
-  if (!wasCalculatedFenNull) {
+  if (state.lastCalculatedFullFen !== null)
     state.moveRetryCount = 0;
-  }
-  if (turn) {
-    if (basicFen && basicFen.includes("/pppppppp/8/8/8/8/PPPPPPPP/")) {
-      turn = "w";
-    } else {
-      const calculatedTurn = getTurnFromFenChange(previousCalculatedFen, currentFullFen);
-      if (calculatedTurn) {
-        turn = calculatedTurn;
-      } else if (lastTurn === turn) {
-        turn = getBoardOrientation();
-      }
-    }
-    lastTurn = turn;
-    instanceVars.turn.set(commLinkInstanceID, turn);
-  }
-  if (pieceAmountChange === -1) {
-    if (squareChangeAmount === 1) {
-      return;
-    }
-  }
-  processBoardPosition(getFen(), squareChangeAmount);
+  const update = commitBoard(mutationTurn);
+  if (!update)
+    return;
+  publishTurn();
+  processBoardPosition(getFen(), update.isNewGame);
 }
 function observeNewMoves() {
   if (boardObserver?.disconnect)
@@ -2126,6 +2640,13 @@ function observeNewMoves() {
       return;
     try {
       lastMutationObservationDate = Date.now();
+      if (state.cgKeyHidden) {
+        clearTimeout(mutationSettleTimer);
+        mutationSettleTimer = setTimeout(() => {
+          if (!state.isUserMouseDown)
+            determineBoardPositionValidity(lastMutationObsProcessedTurn);
+        }, SETTLE_DELAY_MS);
+      }
       const mutationMoveArr = isMutationNewMove(mutationArr);
       const isNewMove = mutationMoveArr?.[0];
       let turn = mutationMoveArr?.[1];
@@ -2141,13 +2662,17 @@ function observeNewMoves() {
   });
   boardObserver.observe(state.chessBoardElem, { childList: true, subtree: true, attributes: true });
 }
-async function checkBoardOrientationChange() {
+async function checkBoardOrientationChange(forceUpdate = false) {
   const boardOrientation = getBoardOrientation();
+  const playerColor = getPlayerColor();
+  if (playerColor !== lastPlayerColor) {
+    lastPlayerColor = playerColor;
+    instanceVars.playerColor.set(commLinkInstanceID, playerColor);
+  }
   const boardOrientationChanged = lastBoardOrientation !== boardOrientation;
   const boardOrientationDiffers = state.BoardDrawer && state.BoardDrawer?.orientation !== boardOrientation;
-  if (boardOrientationChanged || boardOrientationDiffers) {
+  if (forceUpdate || boardOrientationChanged || boardOrientationDiffers) {
     lastBoardOrientation = boardOrientation;
-    instanceVars.playerColor.set(commLinkInstanceID, boardOrientation);
     boardUtils.setBoardOrientation(boardOrientation);
     await state.commLink.commands.updateBoardOrientation(boardOrientation);
   }
@@ -2179,11 +2704,14 @@ function isBoardDrawerNeeded() {
   return false;
 }
 async function start() {
-  await state.commLink.commands.createInstance(commLinkInstanceID);
   const pathname = window.location.pathname;
-  const boardOrientation = getBoardOrientation();
-  instanceVars.playerColor.set(commLinkInstanceID, boardOrientation);
+  lastPlayerColor = getPlayerColor();
+  instanceVars.playerColor.set(commLinkInstanceID, lastPlayerColor);
+  if (commitBoard()?.isNewGame)
+    newMatchPending = true;
+  publishTurn();
   instanceVars.fen.set(commLinkInstanceID, getFen());
+  await state.commLink.commands.createInstance(commLinkInstanceID);
   if (isBoardDrawerNeeded()) {
     if (state.BoardDrawer)
       state.BoardDrawer?.terminate();
@@ -2210,31 +2738,28 @@ async function start() {
       }
     }, 50);
   }
-  await checkBoardOrientationChange();
+  await checkBoardOrientationChange(true);
   refreshSettings();
   observeNewMoves();
-  state.commLink.setIntervalAsync(async () => {
+  keepAliveLoop?.stop();
+  keepAliveLoop = state.commLink.setIntervalAsync(async () => {
     await state.commLink.commands.createInstance(commLinkInstanceID);
   }, 1000);
   createInputListener("concealAssistance", await getGmConfigValue("concealAssistanceTriggerCode"), toggleConcealAssistance);
-  createInputListener("instanceRestart", await getGmConfigValue("instanceRestartTriggerCode"), () => {
-    state.commLink.commands.forceInstanceRestart();
-  });
+  createInputListener("instanceRestart", await getGmConfigValue("instanceRestartTriggerCode"), restartInstance);
 }
 function startWhenBackendReady() {
   if (isCheckingBackendReady)
     return;
   isCheckingBackendReady = true;
-  let timesUrlForceOpened = 0;
-  let i = 0;
+  const startedAt = Date.now();
   const interval = state.commLink.setIntervalAsync(async () => {
-    i++;
     if (await isOmniChessBackendReady()) {
       start();
       isCheckingBackendReady = false;
       interval.stop();
-    } else if (timesUrlForceOpened === 0 && i % 10 === 0) {
-      timesUrlForceOpened++;
+    } else if (!backendTabOpenedOnceAlready && Date.now() - startedAt >= BACKEND_WAIT_MS) {
+      backendTabOpenedOnceAlready = true;
       const config = GM_getValue(dbValues.OmniChessConfig);
       const isGhost = config?.global?.[configKeys.isUserscriptGhost];
       const lastForceOpen = GM_getValue("lastForceOpenTime") || 0;
@@ -2284,15 +2809,11 @@ if (!(runningOnBackend && !isDevPage)) {
       initInterval = setInterval(runInitializeLoop, checkIntervalTime);
     }
   };
-  window.addEventListener("pointerup", () => {
+  const releasePointer = () => {
     state.isUserMouseDown = false;
-  });
-  window.addEventListener("mouseup", () => {
-    state.isUserMouseDown = false;
-  });
-  window.addEventListener("touchend", () => {
-    state.isUserMouseDown = false;
-  });
+  };
+  ["pointerup", "mouseup", "touchend", "pointercancel", "touchcancel"].forEach((type) => window.addEventListener(type, releasePointer, true));
+  window.addEventListener("blur", releasePointer);
   setupCommLink();
   if (typeof GM_registerMenuCommand === "function") {
     GM_registerMenuCommand("[o] Open GUI Manually", (e) => {
@@ -2309,6 +2830,8 @@ if (!(runningOnBackend && !isDevPage)) {
     }, "s");
     GM_registerMenuCommand("[g] Get Moves Manually", (e) => {
       if (state.chessBoardElem) {
+        commitBoard();
+        publishTurn();
         processBoardPosition();
       } else {
         displayImportantNotification("Failed to get moves", "No chessboard element found!");
@@ -2475,8 +2998,33 @@ addSupportedChessSite("chess.com", {
         }
       }
     });
+    if (blacks === 0 && whites === 0)
+      return null;
     const turn = blacks > whites ? "w" : "b";
     return turn || null;
+  },
+  lastMoveSquares: (obj) => {
+    if (obj.pathname?.includes("/variants"))
+      return null;
+    const squares = [...getBoardElem()?.querySelectorAll(".highlight") || []].filter((elem) => !/(244,42,50|235,97,80|213,45,45)/.test(elem.style?.backgroundColor?.replace(/\s+/g, ""))).map((elem) => elem.className?.toString().match(/square-(\d)(\d)/)).filter(Boolean).map((match) => String.fromCharCode(96 + Number(match[1])) + match[2]);
+    const unique = [...new Set(squares)];
+    return unique.length === 2 ? unique : null;
+  },
+  turn: (obj) => {
+    if (obj.pathname?.includes("/variants"))
+      return null;
+    const whiteActive = document.querySelector('[class*="clock-white"][class*="clock-player-turn"]');
+    const blackActive = document.querySelector('[class*="clock-black"][class*="clock-player-turn"]');
+    if (whiteActive && !blackActive)
+      return "w";
+    if (blackActive && !whiteActive)
+      return "b";
+    return null;
+  },
+  hasPendingPremove: (obj) => {
+    if (obj.pathname?.includes("/variants"))
+      return false;
+    return [...getBoardElem()?.querySelectorAll(".highlight") || []].some((elem) => elem.style?.backgroundColor?.replace(/\s+/g, "").includes("244,42,50"));
   },
   isMutationNewMove: (obj) => {
     const pathname = obj.pathname;
@@ -2486,6 +3034,10 @@ addSupportedChessSite("chess.com", {
         return [false, null];
       return [true, getBoardOrientation()];
     }
+    const isPieceElem = (node) => node?.nodeType === 1 && (node.classList?.contains("piece") || Boolean(node.querySelector?.(".piece")));
+    const hasPieceChange = mutationArr.some((m) => m?.target?.classList?.contains("piece") || [...m?.addedNodes || [], ...m?.removedNodes || []].some(isPieceElem) || [...m?.removedNodes || []].some((node) => node?.classList?.contains("highlight")));
+    if (hasPieceChange)
+      return [true, getMutationTurn(mutationArr)];
     if (mutationArr.length === 1)
       return [false, null];
     const isPremove = mutationArr.filter((m) => m?.target?.classList?.contains("highlight")).map((x) => x?.target?.style?.["background-color"]).find((x) => x === "rgb(244, 42, 50)") ? true : false;
@@ -2499,7 +3051,7 @@ addSupportedChessSite("chess.com", {
 // src/adapters/lichess.js
 addSupportedChessSite("lichess.org", {
   boardElem: (obj) => {
-    return document.querySelector("cg-board");
+    return document.querySelector(".main-board cg-board") || document.querySelector("cg-board");
   },
   pieceElem: (obj) => {
     return obj.boardQuerySelector("piece:not(.ghost)");
@@ -2518,7 +3070,46 @@ addSupportedChessSite("lichess.org", {
   },
   boardOrientation: (obj) => {
     const filesElem = document.querySelector("coords.files");
-    return filesElem?.classList?.contains("black") ? "b" : "w";
+    return getChessgroundOrientation() || (filesElem?.classList?.contains("black") ? "b" : "w");
+  },
+  playerColor: (obj) => {
+    const round = getBoardElem()?.closest("main.round");
+    const userId = document.body?.dataset?.user?.toLowerCase();
+    if (!round || !userId)
+      return null;
+    for (const player of round.querySelectorAll(".game__meta__players .player")) {
+      const href = player.querySelector("a[href]")?.getAttribute("href");
+      if (href?.match(/^\/@\/([^/?#]+)/)?.[1]?.toLowerCase() !== userId)
+        continue;
+      if (player.classList.contains("white"))
+        return "w";
+      if (player.classList.contains("black"))
+        return "b";
+    }
+    return null;
+  },
+  turn: (obj) => {
+    const round = getBoardElem()?.closest(".round__app");
+    if (!round)
+      return null;
+    const previous = round.querySelector(".a1t")?.previousElementSibling;
+    const isMoveNumber = (elem) => /^\d+\.?$/.test(elem?.textContent?.trim() || "");
+    if (isMoveNumber(previous))
+      return "b";
+    if (previous && isMoveNumber(previous.previousElementSibling))
+      return "w";
+    const clocks = round.querySelectorAll(".rclock.running");
+    if (clocks.length !== 1)
+      return null;
+    if (clocks[0].classList.contains("rclock-white"))
+      return "w";
+    if (clocks[0].classList.contains("rclock-black"))
+      return "b";
+    return null;
+  },
+  lastMoveSquares: (obj) => {
+    const squares = [...getBoardElem()?.querySelectorAll("square.last-move") || []].map(getChessgroundSquare).filter(Boolean).map(([x, y]) => String.fromCharCode(97 + x) + (y + 1));
+    return squares.length === 2 ? squares : null;
   },
   pieceElemFen: (obj) => {
     const pieceElem = obj.pieceElem;
@@ -2531,10 +3122,7 @@ addSupportedChessSite("lichess.org", {
   },
   pieceElemCoords: (obj) => {
     const pieceElem = obj.pieceElem;
-    const key = pieceElem?.cgKey;
-    if (key) {
-      return chessCoordinatesToIndex(key);
-    }
+    return getChessgroundCoordsFromPiece(pieceElem);
   },
   boardDimensions: (obj) => {
     return [8, 8];
@@ -2550,6 +3138,8 @@ addSupportedChessSite("lichess.org", {
       if (classList?.contains("white"))
         whites += 1;
     });
+    if (blacks === 0 && whites === 0)
+      return null;
     const turn = blacks > whites ? "w" : "b";
     return turn || null;
   },
@@ -2607,10 +3197,7 @@ addSupportedChessSite("playstrategy.org", {
   },
   pieceElemCoords: (obj) => {
     const pieceElem = obj.pieceElem;
-    const key = pieceElem?.cgKey;
-    if (key) {
-      return chessCoordinatesToIndex(key);
-    }
+    return getChessgroundCoordsFromPiece(pieceElem);
   },
   boardDimensions: (obj) => {
     return getBoardDimensionsFromSize();
@@ -2685,11 +3272,7 @@ addSupportedChessSite("pychess.org", {
   },
   pieceElemCoords: (obj) => {
     const pieceElem = obj.pieceElem;
-    const key = pieceElem?.cgKey;
-    if (key) {
-      return chessCoordinatesToIndex(key);
-    }
-    return getElemCoordinatesFromTransform(pieceElem);
+    return getChessgroundCoordsFromPiece(pieceElem);
   },
   boardDimensions: (obj) => {
     return getBoardDimensionsFromSize();
@@ -2890,7 +3473,7 @@ addSupportedChessSite(["chess.coolmathgames.com", "coolmathgames.com"], {
     return "chess";
   },
   boardOrientation: (obj) => {
-    return document.querySelector(".ranks.black") ? "b" : "w";
+    return getChessgroundOrientation() || (document.querySelector(".ranks.black") ? "b" : "w");
   },
   pieceElemFen: (obj) => {
     const pieceElem = obj.pieceElem;
@@ -2903,10 +3486,7 @@ addSupportedChessSite(["chess.coolmathgames.com", "coolmathgames.com"], {
   },
   pieceElemCoords: (obj) => {
     const pieceElem = obj.pieceElem;
-    const key = pieceElem?.cgKey;
-    if (key) {
-      return chessCoordinatesToIndex(key);
-    }
+    return getChessgroundCoordsFromPiece(pieceElem);
   },
   boardDimensions: (obj) => {
     return [8, 8];
@@ -3046,7 +3626,7 @@ addSupportedChessSite("chess.net", {
   },
   boardOrientation: (obj) => {
     const filesElem = document.querySelector("coords.files");
-    return filesElem?.classList?.contains("black") ? "b" : "w";
+    return getChessgroundOrientation() || (filesElem?.classList?.contains("black") ? "b" : "w");
   },
   pieceElemFen: (obj) => {
     const pieceElem = obj.pieceElem;
@@ -3059,10 +3639,7 @@ addSupportedChessSite("chess.net", {
   },
   pieceElemCoords: (obj) => {
     const pieceElem = obj.pieceElem;
-    const key = pieceElem?.cgKey;
-    if (key) {
-      return chessCoordinatesToIndex(key);
-    }
+    return getChessgroundCoordsFromPiece(pieceElem);
   },
   boardDimensions: (obj) => {
     return [8, 8];
@@ -3101,7 +3678,7 @@ addSupportedChessSite("freechess.club", {
   },
   boardOrientation: (obj) => {
     const filesElem = document.querySelector("coords.files");
-    return filesElem?.classList?.contains("black") ? "b" : "w";
+    return getChessgroundOrientation() || (filesElem?.classList?.contains("black") ? "b" : "w");
   },
   pieceElemFen: (obj) => {
     const pieceElem = obj.pieceElem;
@@ -3114,10 +3691,7 @@ addSupportedChessSite("freechess.club", {
   },
   pieceElemCoords: (obj) => {
     const pieceElem = obj.pieceElem;
-    const key = pieceElem?.cgKey;
-    if (key) {
-      return chessCoordinatesToIndex(key);
-    }
+    return getChessgroundCoordsFromPiece(pieceElem);
   },
   boardDimensions: (obj) => {
     return [8, 8];
@@ -3250,10 +3824,7 @@ addSupportedChessSite([
   },
   pieceElemCoords: (obj) => {
     const pieceElem = obj.pieceElem;
-    const key = pieceElem?.cgKey;
-    if (key) {
-      return chessCoordinatesToIndex(key);
-    }
+    return getChessgroundCoordsFromPiece(pieceElem);
   },
   boardDimensions: (obj) => {
     return [8, 8];

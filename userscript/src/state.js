@@ -14,9 +14,12 @@ export const state = {
     lastBoardRanks: null,
     lastBoardFiles: null,
     lastBoardMatrix: null,
+    boardUnsettled: false,
+    cgKeyHidden: false,
     isMovesOnDemandActive: false,
     matchFirstSuggestionGiven: false,
     commLink: null,
+    restartInstance: null,
     lastCalculatedFullFen: null,
     moveRetryCount: 0,
 

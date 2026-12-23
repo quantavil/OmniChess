@@ -1,6 +1,8 @@
 import { instanceVars, runningOnBackend, isDevPage } from './config.js';
 
 export function exposeViaMessages() {
+    const subscribedKeys = new Set();
+
     const handlers = {
         USERSCRIPT_getValue: (args, messageId) => {
             const [key] = args;
@@ -20,6 +22,18 @@ export function exposeViaMessages() {
         USERSCRIPT_listValues: (args, messageId) => {
             const value = GM_listValues();
             window.postMessage({ messageId, value }, window.location.origin);
+        },
+        USERSCRIPT_addValueChangeListener: (args) => {
+            const [key] = args;
+
+            if(typeof GM_addValueChangeListener !== 'function' || typeof key !== 'string') return;
+            if(subscribedKeys.has(key)) return;
+
+            subscribedKeys.add(key);
+
+            GM_addValueChangeListener(key, () => {
+                window.postMessage({ type: 'USERSCRIPT_valueChanged', key }, window.location.origin);
+            });
         },
         USERSCRIPT_getInfo: (args, messageId) => {
             const value = typeof GM_info !== 'undefined' ? JSON.parse(JSON.stringify(GM_info)) : {};
@@ -73,6 +87,9 @@ export function exposeViaUnsafe() {
         'setValue': (val, data) => GM_setValue(val, data),
         'deleteValue': val => GM_deleteValue(val),
         'listValues': val => GM_listValues(val),
+        'addValueChangeListener': typeof GM_addValueChangeListener === 'function'
+            ? (key, callback) => { GM_addValueChangeListener(key, () => callback(key)); }
+            : undefined,
         'instanceVars': instanceVars,
         'getInfo': () => GM_info
     };

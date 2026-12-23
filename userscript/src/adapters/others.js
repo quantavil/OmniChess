@@ -3,13 +3,15 @@ import {
     addSupportedChessSite,
     getBoardOrientation,
     getMutationTurn,
-    convertPieceStrToFen
+    convertPieceStrToFen,
+    getChessgroundOrientation
 } from './index.js';
 import { pieceNameToFen, backendConfig } from '../utils/config.js';
 import {
     getElemCoordinatesFromTransform,
     chessCoordinatesToIndex,
-    getElemCoordinatesFromLeftTopPixels
+    getElemCoordinatesFromLeftTopPixels,
+    getChessgroundCoordsFromPiece
 } from '../utils/coordinates.js';
 
 // --- chess.org ---
@@ -99,7 +101,8 @@ addSupportedChessSite(['chess.coolmathgames.com', 'coolmathgames.com'], {
     },
 
     'boardOrientation': obj => {
-        return document.querySelector('.ranks.black') ? 'b' : 'w';
+        return getChessgroundOrientation()
+            || (document.querySelector('.ranks.black') ? 'b' : 'w');
     },
 
     'pieceElemFen': obj => {
@@ -118,11 +121,7 @@ addSupportedChessSite(['chess.coolmathgames.com', 'coolmathgames.com'], {
     'pieceElemCoords': obj => {
         const pieceElem = obj.pieceElem;
 
-        const key = pieceElem?.cgKey;
-
-        if(key) {
-            return chessCoordinatesToIndex(key);
-        }
+        return getChessgroundCoordsFromPiece(pieceElem);
     },
 
     'boardDimensions': obj => {
@@ -318,7 +317,8 @@ addSupportedChessSite('chess.net', {
     'boardOrientation': obj => {
         const filesElem = document.querySelector('coords.files');
 
-        return filesElem?.classList?.contains('black') ? 'b' : 'w';
+        return getChessgroundOrientation()
+            || (filesElem?.classList?.contains('black') ? 'b' : 'w');
     },
 
     'pieceElemFen': obj => {
@@ -337,11 +337,7 @@ addSupportedChessSite('chess.net', {
     'pieceElemCoords': obj => {
         const pieceElem = obj.pieceElem;
 
-        const key = pieceElem?.cgKey;
-
-        if(key) {
-            return chessCoordinatesToIndex(key);
-        }
+        return getChessgroundCoordsFromPiece(pieceElem);
     },
 
     'boardDimensions': obj => {
@@ -393,7 +389,8 @@ addSupportedChessSite('freechess.club', {
     'boardOrientation': obj => {
         const filesElem = document.querySelector('coords.files');
 
-        return filesElem?.classList?.contains('black') ? 'b' : 'w';
+        return getChessgroundOrientation()
+            || (filesElem?.classList?.contains('black') ? 'b' : 'w');
     },
 
     'pieceElemFen': obj => {
@@ -412,11 +409,7 @@ addSupportedChessSite('freechess.club', {
     'pieceElemCoords': obj => {
         const pieceElem = obj.pieceElem;
 
-        const key = pieceElem?.cgKey;
-
-        if(key) {
-            return chessCoordinatesToIndex(key);
-        }
+        return getChessgroundCoordsFromPiece(pieceElem);
     },
 
     'boardDimensions': obj => {
@@ -601,11 +594,7 @@ addSupportedChessSite([
     'pieceElemCoords': obj => {
         const pieceElem = obj.pieceElem;
 
-        const key = pieceElem?.cgKey;
-
-        if(key) {
-            return chessCoordinatesToIndex(key);
-        }
+        return getChessgroundCoordsFromPiece(pieceElem);
     },
 
     'boardDimensions': obj => {

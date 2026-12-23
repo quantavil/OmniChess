@@ -58,6 +58,8 @@ export function getBoardMatrix() {
     const [boardRanks, boardFiles] = getBoardDimensions();
 
     const board = Array.from({ length: boardRanks }, () => Array(boardFiles).fill(1));
+    state.boardUnsettled = false;
+
     const pieceElems = getPieceElem(true);
     const isValidPieceElemsArray = Array.isArray(pieceElems) || pieceElems instanceof NodeList;
 
@@ -103,6 +105,34 @@ export function isPawnPromotion(bestMove) {
     }
 
     return false;
+}
+
+// The player's side, which is not necessarily the side at the bottom of the board
+export function getPlayerColor() {
+    return getSiteData('playerColor') || getBoardOrientation();
+}
+
+// Side to move as the site shows it (clock, move list), when it can be read
+export function getSiteTurn() {
+    return getSiteData('turn');
+}
+
+export function getLastMoveSquares() {
+    return getSiteData('lastMoveSquares');
+}
+
+export function hasPendingPremove() {
+    return Boolean(getSiteData('hasPendingPremove'));
+}
+
+// Set by Chessground on the board wrapper, even when coordinates are hidden
+export function getChessgroundOrientation() {
+    const wrap = getBoardElem()?.closest?.('.cg-wrap');
+
+    if(wrap?.classList.contains('orientation-black')) return 'b';
+    if(wrap?.classList.contains('orientation-white')) return 'w';
+
+    return null;
 }
 
 export function getSiteData(dataType, obj) {
