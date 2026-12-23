@@ -8,7 +8,7 @@ import {
     hasPendingPremove
 } from '../adapters/index.js';
 import { getConfigValue, configKeys } from './config.js';
-import { createGameStateTracker, formatFen } from './gameState.js';
+import { createGameStateTracker, formatFen, isPendingEnPassant } from './gameState.js';
 
 export const gameTracker = createGameStateTracker();
 
@@ -53,11 +53,13 @@ function getTrackerContext(fallbackTurn) {
 }
 
 // Records the board as the current position. Returns null while the board does not show the
-// real position: pieces still moving, or premoves displayed as if they had been played.
+// real position: pieces still moving, premoves displayed as if they had been played, or a pawn
+// taken en passant not removed yet (chess.com removes it after the capturing pawn has arrived).
 export function commitBoard(fallbackTurn) {
     const basicFen = getBasicFen();
 
     if(state.boardUnsettled || hasPendingPremove()) return null;
+    if(gameTracker.current && isPendingEnPassant(gameTracker.current.basic, basicFen)) return null;
 
     return gameTracker.update(basicFen, getTrackerContext(fallbackTurn));
 }

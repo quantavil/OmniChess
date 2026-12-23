@@ -695,6 +695,15 @@ function explains(prev, next, moves) {
   }
   return diffBoards(board, next)?.length === 0;
 }
+function isPendingEnPassant(prevFen, nextFen) {
+  const next = parseBoard(nextFen);
+  const diffs = diffBoards(parseBoard(prevFen), next);
+  if (diffs?.length !== 2)
+    return false;
+  const to = diffs.find((d) => !d.before && d.after.toLowerCase() === "p");
+  const from = to && diffs.find((d) => d.before === to.after && !d.after);
+  return Boolean(from) && Math.abs(from.c - to.c) === 1 && Math.abs(from.r - to.r) === 1 && next[from.r][to.c] === (to.after === "P" ? "p" : "P");
+}
 var isForwards = (piece, from, to) => piece.toLowerCase() !== "p" || (piece === "P" ? to.r < from.r : to.r > from.r);
 function parseColorMove(prev, diffs, color) {
   const came = diffs.filter((d) => colorOf(d.after) === color);
@@ -999,6 +1008,8 @@ function getTrackerContext(fallbackTurn) {
 function commitBoard(fallbackTurn) {
   const basicFen = getBasicFen();
   if (state.boardUnsettled || hasPendingPremove())
+    return null;
+  if (gameTracker.current && isPendingEnPassant(gameTracker.current.basic, basicFen))
     return null;
   return gameTracker.update(basicFen, getTrackerContext(fallbackTurn));
 }

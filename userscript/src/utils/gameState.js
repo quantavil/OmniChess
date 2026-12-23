@@ -76,6 +76,20 @@ function explains(prev, next, moves) {
     return diffBoards(board, next)?.length === 0;
 }
 
+// A pawn that moved diagonally onto an empty square while the pawn it took is still shown
+export function isPendingEnPassant(prevFen, nextFen) {
+    const next = parseBoard(nextFen);
+    const diffs = diffBoards(parseBoard(prevFen), next);
+
+    if(diffs?.length !== 2) return false;
+
+    const to = diffs.find(d => !d.before && d.after.toLowerCase() === 'p');
+    const from = to && diffs.find(d => d.before === to.after && !d.after);
+
+    return Boolean(from) && Math.abs(from.c - to.c) === 1 && Math.abs(from.r - to.r) === 1
+        && next[from.r][to.c] === (to.after === 'P' ? 'p' : 'P');
+}
+
 const isForwards = (piece, from, to) =>
     piece.toLowerCase() !== 'p' || (piece === 'P' ? to.r < from.r : to.r > from.r);
 

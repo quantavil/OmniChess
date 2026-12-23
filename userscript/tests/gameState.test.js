@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import {
-    createGameStateTracker, formatFen, formatCastling, parseBoard, isStartPosition, seedCastlingRights
+    createGameStateTracker, formatFen, formatCastling, parseBoard, isStartPosition, seedCastlingRights,
+    isPendingEnPassant
 } from '../src/utils/gameState.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
@@ -194,5 +195,22 @@ describe('mid-game seeding and new games', () => {
         tracker.peek('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR');
 
         expect(tracker.current.basic).toBe(START);
+    });
+});
+
+describe('en passant rendered in two steps', () => {
+    const before = 'rnbqkb1r/ppp1pppp/5n2/3pP3/8/8/PPPP1PPP/RNBQKBNR';
+
+    test('the board still showing the captured pawn is recognised', () => {
+        expect(isPendingEnPassant(before, 'rnbqkb1r/ppp1pppp/3P1n2/3p4/8/8/PPPP1PPP/RNBQKBNR')).toBe(true);
+        // black takes on c3
+        expect(isPendingEnPassant('4k3/8/8/8/2Pp4/8/8/4K3', '4k3/8/8/8/2P5/2p5/8/4K3')).toBe(true);
+    });
+
+    test('the finished capture and ordinary moves are not held back', () => {
+        expect(isPendingEnPassant(before, 'rnbqkb1r/ppp1pppp/3P1n2/8/8/8/PPPP1PPP/RNBQKBNR')).toBe(false);
+        expect(isPendingEnPassant(before, 'rnbqkb1r/ppp1pppp/4Pn2/3p4/8/8/PPPP1PPP/RNBQKBNR')).toBe(false);
+        // diagonal capture of a piece next to an enemy pawn
+        expect(isPendingEnPassant('4k3/8/3n4/3pP3/8/8/8/4K3', '4k3/8/3P4/3p4/8/8/8/4K3')).toBe(false);
     });
 });
