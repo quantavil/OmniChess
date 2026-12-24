@@ -12,7 +12,8 @@ Because calculations run in a separate tab, the target website cannot detect or 
 
 ## 🌟 Key Features
 
-* **WASM Chess Engines:** Run high-performance WebAssembly engines (Stockfish 17/18, Fairy Stockfish, Lc0, Maia, Fusion α, Lozza) directly in your browser.
+* **WASM Chess Engines:** Run high-performance WebAssembly engines (Stockfish 17/18, Fairy Stockfish, Lc0, Maia, Fusion α, Lozza, Julia) directly in your browser.
+* **Eval Graph & Game Review:** The engine tab plots the evaluation over the game and opens it in [chess-review](https://quantavil.github.io/chess-review/) with one click.
 * **Native Engine Support:** Connect to local UCI engines on your desktop via an installable localhost server (`appServer`).
 * **Sleek, Unobtrusive Interface:** Seamless visual overlays rendered directly on supported board elements, or stay hidden using Ghost Mode.
 * **Humanized Automation:** Human-like move playback featuring quadratic Bezier drag paths, randomized click delays (40ms–110ms), and custom speed profiles.
@@ -115,6 +116,7 @@ cd appServer && npm test          # desktop engine server (recent Node)
 | [ZeroFish](https://github.com/schlawg/zerofish) | WASM port of Lc0 + Stockfish | GPL-3.0 |
 | [Maia-Chess](https://github.com/CSSLab/maia-chess) | Human-like NN weights | GPL-3.0 |
 | [Lozza](https://github.com/op12no2/lozza) | Additional chess engine | MIT |
+| [Julia](https://github.com/anandh8x/julia) | Small and fast-loading chess engine | MIT |
 | [Fusion](https://github.com/quantavil/OmniChess) | Custom search/neural hybrid engine | GPL-3.0 |
 | [COI-Serviceworker](https://github.com/gzuidhof/coi-serviceworker) | Enables WASM on GitHub Pages | MIT |
 | [ChessgroundX](https://github.com/gbtami/chessgroundx) | Chessboard UI (modified) | GPL-3.0 |

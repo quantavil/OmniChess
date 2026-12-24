@@ -7,6 +7,8 @@ import updateSettings from './instance/updateSettings.js';
 import calculateBestMoves from './instance/calculateBestMoves.js';
 import setupEnvironment from './instance/setupEnvironment.js';
 import engineStartNewGame from './instance/engineStartNewGame.js';
+import { createGameRecord } from './instance/gameRecord.js';
+import { refreshReviewPanel } from './gui/reviewPanel.js';
 import { sendUciToExternalEngine, closeAllExternalEnginesWithId } from './OmniChessWebSocketClient.js';
 import { getDynamicEngineDbKeyPrefix } from './gui/dynamicEngineOptions.js';
 import { getDynamicOption } from './gui/dynamicEngineOptions.js';
@@ -104,6 +106,7 @@ export default class OmniChessInstance {
         this.interfacePollingActive = false;
 
         this.moveHistory = [];
+        this.gameRecord = createGameRecord();
         this.moveDiffHistory = [];
         
         this.profileVariables = class {
@@ -321,6 +324,8 @@ export default class OmniChessInstance {
                 this.Interface.updateBoardFen(packet.data);
                 return true;
             case 'newMatchStarted':
+                this.gameRecord.newGame();
+                refreshReviewPanel(this);
                 this.engineStartNewGame();
                 return true;
             case 'calculateBestMoves':

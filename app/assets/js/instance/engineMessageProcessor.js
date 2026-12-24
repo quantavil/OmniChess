@@ -2,6 +2,7 @@ import { setProfileBubbleStatus } from '../gui/profiles.js';
 import { fillDynamicEngineOptionContainer } from '../gui/dynamicEngineOptions.js';
 import { updatePipData } from '../gui/pip.js';
 import { setDynamicOptionsReady } from '../gui/dynamicEngineOptions.js';
+import { refreshReviewPanel } from '../gui/reviewPanel.js';
 
 const variantStartposMap = new Map();
 
@@ -88,6 +89,14 @@ export default async function engineMessageProcessor(msg, profile) {
 
                 updatePipData({ 'depth': data?.depth, 'mate': data?.mate });
             }
+
+            // One engine feeds the graph, mixing several would make it jump
+            const evalFen = oldestUnfinishedCalcRequestObj?.evalFen;
+            const hasScore = data?.cp != null || data?.mate != null;
+
+            if(evalFen && hasScore && profile === Object.keys(this.pV)[0]
+                && this.gameRecord.setEval(evalFen, { 'cp': data.cp, 'mate': data.mate }))
+                refreshReviewPanel(this);
 
             // A dead even score is 0, which is falsy but still has to reach the eval bar
             if(data?.cp != null) {

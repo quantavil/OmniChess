@@ -1,4 +1,5 @@
 import { setProfileBubbleStatus } from '../gui/profiles.js';
+import { createJuliaEngine } from '../../engines/Julia/juliaEngine.js';
 
 export default async function loadEngine(profileName, engineName, attempt = 0) {
     const profileObj = await GET_PROFILE(profileName);
@@ -232,6 +233,24 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
         startGame.bind(this)();
     }
 
+    function loadJulia() {
+        const julia = createJuliaEngine({
+            createWorker: () => new Worker('../app/assets/engines/Julia/juliaWorker.js'),
+            onMessage: processEngineMessage,
+            onError: e => restartEngine.bind(this)('julia', e)
+        });
+
+        this.engines.push({
+            'type': profileChessEngine,
+            'engine': (method, a) => julia[method](...a),
+            'sendMsg': msg => julia.postMessage(msg),
+            'worker': julia,
+            profileName
+        });
+
+        startGame.bind(this)();
+    }
+
     function loadMaia3() {
         const maia = new Worker('../app/assets/engines/Maia3/omnichessWorker.js', { type: 'module' });
         let maia_loaded = false;
@@ -304,6 +323,10 @@ export default async function loadEngine(profileName, engineName, attempt = 0) {
 
         case 'lc0':
             loadLc0.bind(this)();
+            break;
+
+        case 'julia':
+            loadJulia.bind(this)();
             break;
 
         case 'omnichess-fusion':

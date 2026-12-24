@@ -1,5 +1,6 @@
 import { omnichessInstanceContainer, settingsContainerElem } from '../gui/elementDeclarations.js';
 import { incrementUserUsageStat } from '../gui/stats.js';
+import { setupReviewPanel } from '../gui/reviewPanel.js';
 
 export default async function setupEnvironment(startpos, dimensions) {
     if(this.environmentSetupRun || this.instanceClosed)
@@ -61,6 +62,7 @@ export default async function setupEnvironment(startpos, dimensions) {
         const instanceIdQuery = `[data-instance-id="${this.instanceID}"]`;
 
         this.currentFen = fen;
+        if(currentFen) this.gameRecord.add(currentFen);
 
         const boardPieceDimensions = GET_PIECE_STYLE_DIMENSIONS(boardDimensions);
         const backgroundSize = GET_BACKGROUND_STYLE_DIMENSION(boardDimensions);
@@ -117,6 +119,10 @@ export default async function setupEnvironment(startpos, dimensions) {
                 <div class="chessground-x"></div>
             </div>
             <div><div class="pseudoground-x"></div></div>
+            <div class="instance-review ${isConcealAssistanceActive ? 'assistance-concealment-active' : ''}">
+                <svg class="eval-graph hidden" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="Evaluation over the game"></svg>
+                <button type="button" class="review-game-btn omnichess-fancy-button"></button>
+            </div>
             `;
 
         omnichessInstanceElem.style.width = instanceWidth;
@@ -235,6 +241,8 @@ export default async function setupEnvironment(startpos, dimensions) {
                 'dimensions': boardDimensions
             });
         }
+
+        setupReviewPanel(this);
 
         this.instanceReady = true;
 

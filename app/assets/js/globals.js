@@ -89,7 +89,7 @@ function APPLY_ASSISTANCE_CONCEALMENT(isConcealed) {
         }
     });
 
-    const chessboardComponents = document.querySelectorAll('.chessboard-components');
+    const chessboardComponents = document.querySelectorAll('.chessboard-components, .instance-review');
 
     chessboardComponents.forEach(elem => {
         elem.classList.toggle('assistance-concealment-active', isConcealed);
@@ -1231,6 +1231,7 @@ function GET_HUMAN_READABLE_ENGINE_NAME(name) {
         'lc0': 'Lc0',
         'lozza-9': 'Lozza 9',
         'lozza-5': 'Lozza 5',
+        'julia': 'Julia 1.1',
         'omnichess-fusion': 'Fusion α'
     };
     return mappings[name] || name;

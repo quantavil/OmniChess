@@ -1,3 +1,4 @@
+import { refreshReviewPanel } from '../gui/reviewPanel.js';
 import { updatePipData } from '../gui/pip.js';
 
 function getArrowStyle(type, fill, opacity) {
@@ -192,6 +193,9 @@ export default class Interface {
         // Most up to date userscript versions handle this itself, so commenting out for now.
         //if(this.OmniChessInstance.currentFen === fen) return;
     
+        // Recorded as the site reports it, also before the board of this instance exists
+        if(this.OmniChessInstance.gameRecord.add(fen)) refreshReviewPanel(this.OmniChessInstance);
+
         const moveObj = EXTRACT_MOVE_FROM_FEN(this.OmniChessInstance.currentFen, fen);
         const movedPieceLowered = moveObj?.movedPiece?.toLowerCase();
         const instanceFenElem = this?.OmniChessInstance?.instanceElem?.querySelector('.instance-fen');

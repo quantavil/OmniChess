@@ -104,7 +104,10 @@ export default async function calculateBestMoves(currentFen, config = {}) {
 
         this.pV[profileName].lastCalculatedFen = currentFen;
         this.pV[profileName].lastFen = currentFen;
-        this.pV[profileName].pendingCalculations.push({ 'fen': currentFen, 'startedAt': Date.now(), 'finished': false });
+        // A flipped side or a restricted move list does not tell how good the position is
+        const evalFen = reversedFen || specificMovesObj ? null : currentFen;
+
+        this.pV[profileName].pendingCalculations.push({ 'fen': currentFen, evalFen, 'startedAt': Date.now(), 'finished': false });
 
         this.Interface.removeMarkings(profileName, 'Calculating best moves');
 

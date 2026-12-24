@@ -422,6 +422,60 @@ input[disabled] {
 	border-radius: 0 0 var(--radius) var(--radius);
 	background-color: #242429;
 }
+.instance-review {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 0 22px 14px;
+	border-radius: 0 0 var(--radius) var(--radius);
+	background-color: #242429;
+}
+.instance-review.hidden,
+.eval-graph.hidden {
+	display: none;
+}
+.chessboard-components:has(~ .instance-review:not(.hidden)) {
+	border-radius: 0;
+}
+.eval-graph {
+	display: block;
+	width: 100%;
+	height: 64px;
+	overflow: visible;
+	background-color: var(--bg);
+}
+.eval-graph line,
+.eval-graph polyline {
+	vector-effect: non-scaling-stroke;
+}
+.eval-graph-area {
+	fill: rgb(255 255 255 / 14%);
+}
+.eval-graph-curve {
+	fill: none;
+	stroke: var(--text);
+	stroke-width: 1.5;
+}
+.eval-graph-middle {
+	stroke: var(--border-strong);
+	stroke-width: 1;
+}
+.eval-graph-point {
+	stroke: var(--text);
+	stroke-width: 6;
+	stroke-linecap: round;
+}
+.review-game-btn {
+	align-self: center;
+	padding: 6px 14px;
+	font: inherit;
+	font-size: 12px;
+	color: var(--text);
+}
+.review-game-btn.disabled {
+	opacity: 0.5;
+	pointer-events: none;
+}
 .assistance-concealment-active {
 	opacity: 0.8 !important;
 	filter: blur(2px);
