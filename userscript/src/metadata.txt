@@ -1,5 +1,6 @@
 // ==UserScript==
 // @name        OmniChess
+// @icon        https://quantavil.github.io/OmniChess/assets/images/logo-192.png
 // @description        Enhance your chess performance with a cutting-edge real-time move analysis and strategy assistance system
 // @homepageURL https://quantavil.github.io/OmniChess
 // @supportURL  https://github.com/quantavil/OmniChess/tree/main#why-doesnt-it-work
@@ -38,7 +39,7 @@
 // @grant       GM_notification
 // @grant       unsafeWindow
 // @run-at      document-start
-// @version     1.3.0
+// @version     1.3.1
 // @namespace   https://github.com/quantavil/OmniChess
 // @license     GPL-3.0
 // ==/UserScript==
